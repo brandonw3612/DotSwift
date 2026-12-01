@@ -1,0 +1,559 @@
+using System.Collections.Immutable;
+using DotSwift.Generator.Analysis;
+using DotSwift.Generator.Diagnostics;
+using DotSwift.Generator.Emitters;
+using DotSwift.Generator.Models;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+
+namespace DotSwift.Generator;
+
+/// <summary>
+/// Roslyn incremental source generator that scans a Bridge compilation for DotSwift export attributes
+/// (<c>[SwiftExport]</c>, <c>[SwiftStatic]</c>, <c>[SwiftObject]</c>, and <c>[SwiftUnion]</c>) and emits:
+/// <list type="bullet">
+///   <item><c>DotSwift.Exports.g.cs</c> — NativeAOT <c>[UnmanagedCallersOnly]</c> C ABI entry points and binary wire codecs.</item>
+///   <item><c>DotSwift.Manifest.g.cs</c> — JSON export IR manifest consumed by <c>DotSwift.Tool</c> to generate C headers and Swift packages.</item>
+/// </list>
+/// </summary>
+[Generator(LanguageNames.CSharp)]
+public sealed class SwiftExportGenerator : IIncrementalGenerator
+{
+    /// <summary>
+    /// Incremental step tracking names attached to pure-value pipeline stages for diagnostics and caching tests.
+    /// </summary>
+    internal static class TrackingNames
+    {
+        public const string ExportTargetTypes = "ExportTargetTypes";
+        public const string StaticHolderTypes = "StaticHolderTypes";
+        public const string ObjectHolderTypes = "ObjectHolderTypes";
+        public const string UnionHolderTypes = "UnionHolderTypes";
+        public const string GenerationResult = "ExtractGenerationResult";
+        public const string ExportedModule = "ExportedModule";
+        public const string Diagnostics = "Diagnostics";
+    }
+
+    /// <summary>
+    /// Registers syntax-driven attribute providers and wires the pure-value incremental caching pipeline.
+    /// No Roslyn <see cref="ISymbol"/>, <see cref="SyntaxNode"/>, <see cref="Location"/>, or <see cref="Compilation"/>
+    /// instances are retained in cached pipeline outputs.
+    /// </summary>
+    /// <param name="context">The Roslyn incremental generator initialization context.</param>
+    public void Initialize(IncrementalGeneratorInitializationContext context)
+    {
+        var exportTargetTypes = context.SyntaxProvider
+            .ForAttributeWithMetadataName(
+                WellKnownTypes.SwiftExportAttribute,
+                predicate: static (node, _) => node is MethodDeclarationSyntax or ClassDeclarationSyntax,
+                transform: static (ctx, _) => GetTargetTypeMetadataName(ctx.TargetSymbol))
+            .Where(static name => name is not null)
+            .Collect()
+            .Select(static (names, _) => DeduplicateAndSort(names))
+            .WithTrackingName(TrackingNames.ExportTargetTypes);
+
+        var staticHolderTypes = context.SyntaxProvider
+            .ForAttributeWithMetadataName(
+                WellKnownTypes.SwiftStaticAttribute,
+                predicate: static (node, _) => node is ClassDeclarationSyntax,
+                transform: static (ctx, _) => GetTargetTypeMetadataName(ctx.TargetSymbol))
+            .Where(static name => name is not null)
+            .Collect()
+            .Select(static (names, _) => DeduplicateAndSort(names))
+            .WithTrackingName(TrackingNames.StaticHolderTypes);
+
+        var objectHolderTypes = context.SyntaxProvider
+            .ForAttributeWithMetadataName(
+                WellKnownTypes.SwiftObjectAttribute,
+                predicate: static (node, _) => node is ClassDeclarationSyntax,
+                transform: static (ctx, _) => GetTargetTypeMetadataName(ctx.TargetSymbol))
+            .Where(static name => name is not null)
+            .Collect()
+            .Select(static (names, _) => DeduplicateAndSort(names))
+            .WithTrackingName(TrackingNames.ObjectHolderTypes);
+
+        var unionHolderTypes = context.SyntaxProvider
+            .ForAttributeWithMetadataName(
+                WellKnownTypes.SwiftUnionAttribute,
+                predicate: static (node, _) => node is ClassDeclarationSyntax or InterfaceDeclarationSyntax or RecordDeclarationSyntax,
+                transform: static (ctx, _) => GetTargetTypeMetadataName(ctx.TargetSymbol))
+            .Where(static name => name is not null)
+            .Collect()
+            .Select(static (names, _) => DeduplicateAndSort(names))
+            .WithTrackingName(TrackingNames.UnionHolderTypes);
+
+        var combinedInputs = context.CompilationProvider
+            .Combine(exportTargetTypes)
+            .Combine(staticHolderTypes)
+            .Combine(objectHolderTypes)
+            .Combine(unionHolderTypes);
+
+        var generationResult = combinedInputs
+            .Select(static (source, cancellationToken) =>
+            {
+                var ((((compilation, exportTypes), staticHolders), objectHolders), unionHolders) = source;
+                return ExtractGenerationResult(
+                    compilation,
+                    exportTypes,
+                    staticHolders,
+                    objectHolders,
+                    unionHolders,
+                    cancellationToken);
+            })
+            .WithTrackingName(TrackingNames.GenerationResult);
+
+        var moduleProvider = generationResult
+            .Select(static (result, _) => result.Module)
+            .WithTrackingName(TrackingNames.ExportedModule);
+
+        var diagnosticsProvider = generationResult
+            .Select(static (result, _) => result.Diagnostics)
+            .WithTrackingName(TrackingNames.Diagnostics);
+
+        context.RegisterSourceOutput(moduleProvider, static (productionContext, module) =>
+        {
+            if (module is null) return;
+            productionContext.AddSource("DotSwift.Exports.g.cs", CSharpBridgeEmitter.Emit(module));
+            productionContext.AddSource("DotSwift.Manifest.g.cs", ManifestEmitter.Emit(module));
+        });
+
+        context.RegisterSourceOutput(diagnosticsProvider, static (productionContext, diagnostics) =>
+        {
+            foreach (var diagnostic in diagnostics)
+            {
+                productionContext.ReportDiagnostic(diagnostic.ToDiagnostic());
+            }
+        });
+    }
+
+    /// <summary>
+    /// Runs the multi-phase semantic extraction pipeline and returns a pure-value <see cref="GenerationResult"/>
+    /// containing the extracted <see cref="ExportedModule"/> (if any) and detached <see cref="DiagnosticInfo"/> items.
+    /// </summary>
+    /// <param name="compilation">The current C# compilation being analyzed.</param>
+    /// <param name="exportTargetTypeNames">Metadata names of types containing direct <c>[SwiftExport]</c> attributes.</param>
+    /// <param name="staticHolderTypeNames">Metadata names of classes decorated with <c>[SwiftStatic]</c>.</param>
+    /// <param name="objectHolderTypeNames">Metadata names of classes decorated with <c>[SwiftObject]</c>.</param>
+    /// <param name="unionHolderTypeNames">Metadata names of types decorated with <c>[SwiftUnion]</c>.</param>
+    /// <param name="cancellationToken">Token observed to cancel stale incremental runs promptly.</param>
+    /// <returns>A value-equatable <see cref="GenerationResult"/> safe for Roslyn incremental caching.</returns>
+    private static GenerationResult ExtractGenerationResult(
+        Compilation compilation,
+        EquatableArray<string> exportTargetTypeNames,
+        EquatableArray<string> staticHolderTypeNames,
+        EquatableArray<string> objectHolderTypeNames,
+        EquatableArray<string> unionHolderTypeNames,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        string assemblyName = compilation.AssemblyName ?? "DotSwiftBridge";
+        string symbolPrefix = SwiftNaming.ToSnakeCase(SwiftNaming.SanitizeIdentifier(assemblyName));
+
+        var diagnostics = new DiagnosticCollector();
+        var registry = new TypeRegistry(diagnostics);
+        var methods = new List<ExportedMethod>();
+        var objects = new List<ExportedObject>();
+        var usedEntryPoints = new HashSet<string>(StringComparer.Ordinal);
+        var processedMethodSymbols = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+        Dictionary<string, INamedTypeSymbol>? assemblyTypeFallback = null;
+
+        var objectHolders = ResolveTargetTypes(compilation, objectHolderTypeNames, ref assemblyTypeFallback);
+        var unionHolders = ResolveTargetTypes(compilation, unionHolderTypeNames, ref assemblyTypeFallback);
+        var staticHolders = ResolveTargetTypes(compilation, staticHolderTypeNames, ref assemblyTypeFallback);
+        var exportTargetTypes = ResolveTargetTypes(compilation, exportTargetTypeNames, ref assemblyTypeFallback);
+
+        // Phase 1: Discover stateful objects and polymorphic unions before resolving signatures
+        var objectSpecs = CollectObjectSpecs(compilation, objectHolders, registry);
+        RegisterUnionSpecs(compilation, unionHolders, registry);
+
+        cancellationToken.ThrowIfCancellationRequested();
+
+        // Phase 2: Build object inheritance graph and extract object members in topological order
+        var specsByFullName = objectSpecs.ToDictionary(spec => spec.CSharpFullName, StringComparer.Ordinal);
+        ObjectHierarchyAnalyzer.ResolveHierarchy(objectSpecs, specsByFullName);
+        var orderedSpecs = ObjectHierarchyAnalyzer.TopologicalSort(objectSpecs, specsByFullName);
+
+        var extractedObjectsByFullName = new Dictionary<string, ExportedObject>(StringComparer.Ordinal);
+        foreach (var spec in orderedSpecs)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var exportedObject = ObjectHierarchyAnalyzer.ExtractExportedObject(
+                spec,
+                specsByFullName,
+                extractedObjectsByFullName,
+                symbolPrefix,
+                registry,
+                usedEntryPoints,
+                diagnostics);
+            extractedObjectsByFullName[spec.CSharpFullName] = exportedObject;
+            objects.Add(exportedObject);
+        }
+
+        // Phase 3: Extract [assembly: SwiftStatic(...)] and class-level [SwiftStatic(...)]
+        ExtractSwiftStaticExports(
+            compilation, staticHolders, symbolPrefix, registry, methods, usedEntryPoints, processedMethodSymbols, diagnostics);
+
+        // Phase 4: Extract direct [SwiftExport] classes and methods
+        ExtractDirectSwiftExports(
+            exportTargetTypes, symbolPrefix, registry, methods, usedEntryPoints, processedMethodSymbols, diagnostics);
+
+        if (methods.Count == 0 && objects.Count == 0)
+        {
+            return new GenerationResult(module: null, diagnostics.ToEquatableArray());
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+
+        methods = SwiftNaming.NormalizeAsyncMethodNames(methods);
+        methods.Sort((a, b) => string.CompareOrdinal(a.EntryPoint, b.EntryPoint));
+        objects.Sort((a, b) => string.CompareOrdinal(a.SwiftName, b.SwiftName));
+
+        var (enums, dtos, unions) = DataFlowAnalyzer.ComputeDirectionalTypes(registry, methods, objects);
+
+        var module = new ExportedModule(
+            assemblyName,
+            symbolPrefix,
+            enums,
+            dtos,
+            unions,
+            objects.ToEquatableArray(),
+            methods.ToEquatableArray());
+
+        return new GenerationResult(module, diagnostics.ToEquatableArray());
+    }
+
+    /// <summary>
+    /// Computes the metadata name of <paramref name="symbol"/> (or its declaring type for method symbols)
+    /// suitable for <see cref="Compilation.GetTypeByMetadataName(string)"/>, without retaining the symbol itself.
+    /// </summary>
+    /// <param name="symbol">The attributed type or method symbol.</param>
+    /// <returns>The metadata name of the owning type, or <see langword="null"/> if unavailable.</returns>
+    private static string? GetTargetTypeMetadataName(ISymbol? symbol)
+    {
+        var type = symbol as INamedTypeSymbol ?? symbol?.ContainingType;
+        if (type is null) return null;
+
+        var typeChain = new Stack<string>();
+        for (var current = type; current is not null; current = current.ContainingType)
+        {
+            typeChain.Push(current.MetadataName);
+        }
+
+        string nestedName = string.Join("+", typeChain);
+        var ns = type.ContainingNamespace;
+        return ns is null || ns.IsGlobalNamespace
+            ? nestedName
+            : $"{ns.ToDisplayString()}.{nestedName}";
+    }
+
+    /// <summary>
+    /// Deduplicates and ordinally sorts collected metadata names into a value-equatable array.
+    /// </summary>
+    /// <param name="names">Raw metadata names collected from syntax providers.</param>
+    /// <returns>A sorted, deduplicated <see cref="EquatableArray{T}"/> of non-null metadata names.</returns>
+    private static EquatableArray<string> DeduplicateAndSort(ImmutableArray<string?> names)
+    {
+        if (names.IsDefaultOrEmpty)
+        {
+            return EquatableArray<string>.Empty;
+        }
+
+        var unique = new SortedSet<string>(StringComparer.Ordinal);
+        foreach (string? name in names)
+        {
+            if (!string.IsNullOrEmpty(name))
+            {
+                unique.Add(name!);
+            }
+        }
+
+        return unique.Count == 0 ? EquatableArray<string>.Empty : unique.ToEquatableArray();
+    }
+
+    /// <summary>
+    /// Resolves pure-value type metadata names back to <see cref="INamedTypeSymbol"/> instances in <paramref name="compilation"/>,
+    /// falling back to an assembly namespace index only for file-local types unsupported by <see cref="Compilation.GetTypeByMetadataName(string)"/>.
+    /// </summary>
+    /// <param name="compilation">The compilation to query.</param>
+    /// <param name="metadataNames">The deduplicated metadata names to resolve.</param>
+    /// <param name="assemblyTypeFallback">Lazily populated index of all types in <see cref="Compilation.Assembly"/>.</param>
+    /// <returns>The resolved <see cref="INamedTypeSymbol"/> list.</returns>
+    private static List<INamedTypeSymbol> ResolveTargetTypes(
+        Compilation compilation,
+        EquatableArray<string> metadataNames,
+        ref Dictionary<string, INamedTypeSymbol>? assemblyTypeFallback)
+    {
+        var resolved = new List<INamedTypeSymbol>(metadataNames.Length);
+        foreach (string metadataName in metadataNames)
+        {
+            var type = compilation.GetTypeByMetadataName(metadataName);
+            if (type is null)
+            {
+                assemblyTypeFallback ??= BuildAssemblyTypeIndex(compilation.Assembly);
+                assemblyTypeFallback.TryGetValue(metadataName, out type);
+            }
+
+            if (type is not null)
+            {
+                resolved.Add(type);
+            }
+        }
+
+        return resolved;
+    }
+
+    /// <summary>
+    /// Indexes all named types declared directly in <paramref name="assembly"/> by metadata name
+    /// as a fallback for file-local types not returned by <see cref="Compilation.GetTypeByMetadataName(string)"/>.
+    /// </summary>
+    /// <param name="assembly">The source assembly symbol to index.</param>
+    /// <returns>A dictionary mapping metadata names to their <see cref="INamedTypeSymbol"/>.</returns>
+    private static Dictionary<string, INamedTypeSymbol> BuildAssemblyTypeIndex(IAssemblySymbol assembly)
+    {
+        var index = new Dictionary<string, INamedTypeSymbol>(StringComparer.Ordinal);
+
+        void VisitNamespace(INamespaceSymbol ns)
+        {
+            foreach (var type in ns.GetTypeMembers())
+            {
+                VisitType(type);
+            }
+
+            foreach (var childNs in ns.GetNamespaceMembers())
+            {
+                VisitNamespace(childNs);
+            }
+        }
+
+        void VisitType(INamedTypeSymbol type)
+        {
+            string? metadataName = GetTargetTypeMetadataName(type);
+            if (!string.IsNullOrEmpty(metadataName) && !index.ContainsKey(metadataName!))
+            {
+                index[metadataName!] = type;
+            }
+
+            foreach (var nested in type.GetTypeMembers())
+            {
+                VisitType(nested);
+            }
+        }
+
+        VisitNamespace(assembly.GlobalNamespace);
+        return index;
+    }
+
+    /// <summary>
+    /// Discovers all assembly-level and class-level <c>[SwiftObject]</c> declarations and pre-registers them in <paramref name="registry"/>.
+    /// </summary>
+    /// <param name="compilation">The compilation whose assembly attributes are scanned.</param>
+    /// <param name="objectHolders">Type symbols carrying class-level <c>[SwiftObject]</c> attributes.</param>
+    /// <param name="registry">The type registry receiving object stubs prior to signature resolution.</param>
+    /// <returns>The deduplicated list of discovered <see cref="ObjectSpec"/> entries.</returns>
+    private static List<ObjectSpec> CollectObjectSpecs(
+        Compilation compilation,
+        List<INamedTypeSymbol> objectHolders,
+        TypeRegistry registry)
+    {
+        var objectSpecs = new List<ObjectSpec>();
+        var seenObjectTypes = new HashSet<string>(StringComparer.Ordinal);
+
+        void CollectAttribute(AttributeData attribute)
+        {
+            if (attribute.AttributeClass?.ToDisplayString() != WellKnownTypes.SwiftObjectAttribute) return;
+            if (attribute.ConstructorArguments.Length == 0 || attribute.ConstructorArguments[0].Value is not INamedTypeSymbol targetType) return;
+            if (targetType.IsValueType || targetType.IsStatic || targetType.IsUnboundGenericType) return;
+
+            string fullName = targetType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+            if (!seenObjectTypes.Add(fullName)) return;
+
+            bool isInterface = targetType.TypeKind == TypeKind.Interface;
+            string swiftName = SymbolMetadata.GetNamedStringArgument(attribute, "Name")
+                ?? SwiftNaming.DefaultSwiftNameForType(targetType);
+            registry.RegisterObjectStub(fullName, swiftName, isInterface, targetType.Locations.FirstOrDefault());
+            objectSpecs.Add(new ObjectSpec(targetType, attribute, fullName, swiftName));
+        }
+
+        foreach (var attribute in compilation.Assembly.GetAttributes())
+        {
+            CollectAttribute(attribute);
+        }
+
+        foreach (var holder in objectHolders)
+        {
+            foreach (var attribute in holder.GetAttributes())
+            {
+                CollectAttribute(attribute);
+            }
+        }
+
+        return objectSpecs;
+    }
+
+    /// <summary>
+    /// Discovers all assembly-level and type-level <c>[SwiftUnion]</c> declarations and registers their specifications in <paramref name="registry"/>.
+    /// </summary>
+    /// <param name="compilation">The compilation whose assembly attributes are scanned.</param>
+    /// <param name="unionHolders">Type symbols carrying <c>[SwiftUnion]</c> attributes.</param>
+    /// <param name="registry">The type registry receiving union specifications.</param>
+    private static void RegisterUnionSpecs(
+        Compilation compilation,
+        List<INamedTypeSymbol> unionHolders,
+        TypeRegistry registry)
+    {
+        void CollectAttribute(AttributeData attribute)
+        {
+            if (attribute.AttributeClass?.ToDisplayString() != WellKnownTypes.SwiftUnionAttribute) return;
+            if (attribute.ConstructorArguments.Length < 2 || attribute.ConstructorArguments[0].Value is not INamedTypeSymbol baseType) return;
+
+            var variants = new List<INamedTypeSymbol>();
+            var variantsArg = attribute.ConstructorArguments[1];
+            if (variantsArg.Kind == TypedConstantKind.Array && !variantsArg.IsNull)
+            {
+                foreach (var item in variantsArg.Values)
+                {
+                    if (item.Value is INamedTypeSymbol variantType)
+                    {
+                        variants.Add(variantType);
+                    }
+                }
+            }
+
+            string swiftName = SymbolMetadata.GetNamedStringArgument(attribute, "Name")
+                ?? SwiftNaming.DefaultSwiftNameForType(baseType);
+            Location? location = attribute.ApplicationSyntaxReference?.GetSyntax().GetLocation()
+                ?? baseType.Locations.FirstOrDefault();
+            registry.RegisterUnionSpec(baseType, swiftName, variants, location);
+        }
+
+        foreach (var attribute in compilation.Assembly.GetAttributes())
+        {
+            CollectAttribute(attribute);
+        }
+
+        foreach (var holder in unionHolders)
+        {
+            foreach (var attribute in holder.GetAttributes())
+            {
+                CollectAttribute(attribute);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Extracts static methods exported via assembly-level and class-level <c>[SwiftStatic]</c> attributes.
+    /// </summary>
+    /// <param name="compilation">The compilation whose assembly attributes are scanned.</param>
+    /// <param name="staticHolders">Classes decorated with <c>[SwiftStatic]</c>.</param>
+    /// <param name="symbolPrefix">The module-level C ABI symbol prefix.</param>
+    /// <param name="registry">The type registry used to resolve signatures.</param>
+    /// <param name="methods">The output collection receiving extracted methods.</param>
+    /// <param name="usedEntryPoints">Set of allocated C ABI entry point names to prevent collisions.</param>
+    /// <param name="processedMethodSymbols">Set of already extracted method symbols to prevent duplicate exports.</param>
+    /// <param name="diagnostics">The diagnostic collector for reporting extraction errors.</param>
+    private static void ExtractSwiftStaticExports(
+        Compilation compilation,
+        List<INamedTypeSymbol> staticHolders,
+        string symbolPrefix,
+        TypeRegistry registry,
+        List<ExportedMethod> methods,
+        HashSet<string> usedEntryPoints,
+        HashSet<ISymbol> processedMethodSymbols,
+        DiagnosticCollector diagnostics)
+    {
+        foreach (var attribute in compilation.Assembly.GetAttributes())
+        {
+            if (attribute.AttributeClass?.ToDisplayString() == WellKnownTypes.SwiftStaticAttribute)
+            {
+                MethodExtractor.ExtractSwiftStaticAttribute(
+                    attribute, symbolPrefix, registry, methods, usedEntryPoints, processedMethodSymbols, diagnostics);
+            }
+        }
+
+        foreach (var holder in staticHolders)
+        {
+            foreach (var attribute in holder.GetAttributes())
+            {
+                if (attribute.AttributeClass?.ToDisplayString() == WellKnownTypes.SwiftStaticAttribute)
+                {
+                    MethodExtractor.ExtractSwiftStaticAttribute(
+                        attribute, symbolPrefix, registry, methods, usedEntryPoints, processedMethodSymbols, diagnostics);
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Extracts static classes and static methods directly decorated with <c>[SwiftExport]</c>.
+    /// </summary>
+    /// <param name="exportTargetTypes">Types decorated with <c>[SwiftExport]</c> or declaring <c>[SwiftExport]</c> methods.</param>
+    /// <param name="symbolPrefix">The module-level C ABI symbol prefix.</param>
+    /// <param name="registry">The type registry used to resolve signatures.</param>
+    /// <param name="methods">The output collection receiving extracted methods.</param>
+    /// <param name="usedEntryPoints">Set of allocated C ABI entry point names to prevent collisions.</param>
+    /// <param name="processedMethodSymbols">Set of already extracted method symbols to prevent duplicate exports.</param>
+    /// <param name="diagnostics">The diagnostic collector for reporting extraction errors.</param>
+    private static void ExtractDirectSwiftExports(
+        List<INamedTypeSymbol> exportTargetTypes,
+        string symbolPrefix,
+        TypeRegistry registry,
+        List<ExportedMethod> methods,
+        HashSet<string> usedEntryPoints,
+        HashSet<ISymbol> processedMethodSymbols,
+        DiagnosticCollector diagnostics)
+    {
+        foreach (var typeSymbol in exportTargetTypes)
+        {
+            var typeAttribute = SymbolMetadata.GetSwiftExportAttribute(typeSymbol);
+            if (typeAttribute is not null)
+            {
+                if (typeSymbol.DeclaredAccessibility != Accessibility.Public || !typeSymbol.IsStatic)
+                {
+                    diagnostics.Report(
+                        DiagnosticDescriptors.MustBePublicStatic,
+                        typeSymbol.Locations.FirstOrDefault(),
+                        typeSymbol.Name);
+                }
+                else
+                {
+                    string? typeSwiftName = SymbolMetadata.GetNamedStringArgument(typeAttribute, "Name");
+                    foreach (var member in typeSymbol.GetMembers().OfType<IMethodSymbol>())
+                    {
+                        if (member.MethodKind != MethodKind.Ordinary) continue;
+                        if (member.DeclaredAccessibility != Accessibility.Public || !member.IsStatic) continue;
+                        if (SymbolMetadata.HasIgnoreAttribute(member)) continue;
+                        if (!processedMethodSymbols.Add(member)) continue;
+
+                        var methodAttribute = SymbolMetadata.GetSwiftExportAttribute(member);
+                        MethodExtractor.ExtractStaticMethod(
+                            member,
+                            methodAttribute,
+                            typeSwiftName,
+                            symbolPrefix,
+                            registry,
+                            methods,
+                            usedEntryPoints,
+                            diagnostics);
+                    }
+                }
+            }
+
+            foreach (var member in typeSymbol.GetMembers().OfType<IMethodSymbol>())
+            {
+                var methodAttribute = SymbolMetadata.GetSwiftExportAttribute(member);
+                if (methodAttribute is null) continue;
+                if (!processedMethodSymbols.Add(member)) continue;
+
+                MethodExtractor.ExtractStaticMethod(
+                    member,
+                    methodAttribute,
+                    typeSwiftNameOverride: null,
+                    symbolPrefix,
+                    registry,
+                    methods,
+                    usedEntryPoints,
+                    diagnostics);
+            }
+        }
+    }
+}

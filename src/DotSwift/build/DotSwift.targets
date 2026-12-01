@@ -1,0 +1,100 @@
+<Project>
+  <!--
+    Evaluated AFTER the consumer Bridge .csproj <PropertyGroup> so user overrides
+    (DotSwiftEnabled, DotSwiftModuleName, DotSwiftOutputDir, DotSwiftPackageOnBuild, etc.)
+    always take effect cleanly.
+  -->
+  <PropertyGroup>
+    <DotSwiftEnabled Condition="'$(DotSwiftEnabled)' == ''">true</DotSwiftEnabled>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(DotSwiftEnabled)' == 'true'">
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <DotSwiftPackageOnBuild Condition="'$(DotSwiftPackageOnBuild)' == ''">true</DotSwiftPackageOnBuild>
+    <CompilerGeneratedFilesOutputPath Condition="'$(CompilerGeneratedFilesOutputPath)' == ''">$(BaseIntermediateOutputPath)dotswift-generated</CompilerGeneratedFilesOutputPath>
+
+    <DotSwiftModuleName Condition="'$(DotSwiftModuleName)' == ''">$(AssemblyName)</DotSwiftModuleName>
+    <DotSwiftOutputDir Condition="'$(DotSwiftOutputDir)' == ''">$(MSBuildProjectDirectory)/artifacts/$(DotSwiftModuleName)</DotSwiftOutputDir>
+    <DotSwiftMacOSMinVersion Condition="'$(DotSwiftMacOSMinVersion)' == ''">13.0</DotSwiftMacOSMinVersion>
+    <DotSwiftCreateXCFramework Condition="'$(DotSwiftCreateXCFramework)' == ''">true</DotSwiftCreateXCFramework>
+
+    <_DotSwiftDotnetHost Condition="'$(DOTNET_HOST_PATH)' != ''">$(DOTNET_HOST_PATH)</_DotSwiftDotnetHost>
+    <_DotSwiftDotnetHost Condition="'$(_DotSwiftDotnetHost)' == ''">dotnet</_DotSwiftDotnetHost>
+    <DotSwiftToolDll Condition="'$(DotSwiftToolDll)' == ''">$(MSBuildThisFileDirectory)../tools/net8.0/any/DotSwift.Tool.dll</DotSwiftToolDll>
+    <DotSwiftManifestFile>$(CompilerGeneratedFilesOutputPath)/DotSwift.Generator/DotSwift.Generator.SwiftExportGenerator/DotSwift.Manifest.g.cs</DotSwiftManifestFile>
+
+    <!-- Resolve relative paths and strip trailing directory separators for safe CLI quoting -->
+    <_DotSwiftNormalizedOutputDir>$([System.IO.Path]::TrimEndingDirectorySeparator($([System.IO.Path]::GetFullPath('$(DotSwiftOutputDir)', '$(MSBuildProjectDirectory)'))))</_DotSwiftNormalizedOutputDir>
+  </PropertyGroup>
+
+  <!-- Prevent compiler-generated files emitted to disk from being compiled twice -->
+  <ItemGroup Condition="'$(DotSwiftEnabled)' == 'true'">
+    <Compile Remove="$(CompilerGeneratedFilesOutputPath)/**/*.cs" />
+  </ItemGroup>
+
+  <!--
+    When DotSwiftPackageOnBuild=true (default), every `dotnet build` (or IDE Build)
+    triggers NativeAOT Publish so the Swift Package (Sources + Headers + XCFramework)
+    is always updated atomically and stays in sync.
+    - If RuntimeIdentifier is already set on this build, run fast in-process MSBuild Publish (NoBuild=true).
+    - If RuntimeIdentifier is not set (e.g. minimal .csproj on plain `dotnet build`), invoke
+      `dotnet publish -r $(NETCoreSdkRuntimeIdentifier)` so NuGet restores NativeAOT packs automatically.
+  -->
+  <Target Name="DotSwiftAutoPublishOnBuild"
+          AfterTargets="Build"
+          Condition="'$(DotSwiftEnabled)' == 'true'
+                     and '$(DotSwiftPackageOnBuild)' == 'true'
+                     and '$(DesignTimeBuild)' != 'true'
+                     and '$(BuildingProject)' == 'true'
+                     and '$(_IsPublishing)' != 'true'
+                     and '$(_DotSwiftInAutoPublish)' != 'true'
+                     and Exists('$(DotSwiftManifestFile)')
+                     and Exists('$(DotSwiftToolDll)')">
+    <PropertyGroup>
+      <_DotSwiftTargetRid Condition="'$(RuntimeIdentifier)' != ''">$(RuntimeIdentifier)</_DotSwiftTargetRid>
+      <_DotSwiftTargetRid Condition="'$(_DotSwiftTargetRid)' == ''">$(NETCoreSdkRuntimeIdentifier)</_DotSwiftTargetRid>
+    </PropertyGroup>
+
+    <Message Importance="high" Text="[DotSwift] Updating NativeAOT Swift package on build ($(Configuration) / $(_DotSwiftTargetRid))..." />
+
+    <MSBuild Condition="'$(RuntimeIdentifier)' != ''"
+             Projects="$(MSBuildProjectFullPath)"
+             Targets="Publish"
+             Properties="_IsPublishing=true;_DotSwiftInAutoPublish=true;NoBuild=true;BuildProjectReferences=false;Configuration=$(Configuration);RuntimeIdentifier=$(_DotSwiftTargetRid);SelfContained=true" />
+
+    <Exec Condition="'$(RuntimeIdentifier)' == ''"
+          Command="&quot;$(_DotSwiftDotnetHost)&quot; publish &quot;$(MSBuildProjectFullPath)&quot; -c &quot;$(Configuration)&quot; -r &quot;$(_DotSwiftTargetRid)&quot; --self-contained -p:_DotSwiftInAutoPublish=true" />
+  </Target>
+
+  <!-- Fallback: if user explicitly disables DotSwiftPackageOnBuild, still refresh C header & Swift sources on CoreCompile -->
+  <Target Name="DotSwiftGenerateSwiftBindings"
+          AfterTargets="CoreCompile"
+          Condition="'$(DotSwiftEnabled)' == 'true'
+                     and '$(DotSwiftPackageOnBuild)' != 'true'
+                     and '$(DesignTimeBuild)' != 'true'
+                     and Exists('$(DotSwiftManifestFile)')
+                     and Exists('$(DotSwiftToolDll)')">
+    <Message Importance="high" Text="[DotSwift] Generating C header and Swift bindings into $(_DotSwiftNormalizedOutputDir)" />
+    <Exec Command="&quot;$(_DotSwiftDotnetHost)&quot; --roll-forward Major &quot;$(DotSwiftToolDll)&quot; generate --manifest &quot;$(DotSwiftManifestFile)&quot; --module &quot;$(DotSwiftModuleName)&quot; --output &quot;$(_DotSwiftNormalizedOutputDir)&quot; --macos-min &quot;$(DotSwiftMacOSMinVersion)&quot;" />
+  </Target>
+
+  <!-- Package NativeAOT dynamic library + C header + Swift sources into an out-of-the-box Swift Package (with XCFramework) -->
+  <Target Name="DotSwiftPackageSwiftLibrary"
+          AfterTargets="CopyNativeBinary"
+          Condition="'$(DotSwiftEnabled)' == 'true'
+                     and '$(DesignTimeBuild)' != 'true'
+                     and Exists('$(DotSwiftManifestFile)')
+                     and Exists('$(DotSwiftToolDll)')">
+    <PropertyGroup>
+      <_DotSwiftDylibPath>$(PublishDir)$(AssemblyName).dylib</_DotSwiftDylibPath>
+      <_DotSwiftDylibPath Condition="!Exists('$(_DotSwiftDylibPath)') and Exists('$(PublishDir)lib$(AssemblyName).dylib')">$(PublishDir)lib$(AssemblyName).dylib</_DotSwiftDylibPath>
+      <_DotSwiftDylibPath Condition="!Exists('$(_DotSwiftDylibPath)') and Exists('$(NativeBinary)')">$(NativeBinary)</_DotSwiftDylibPath>
+    </PropertyGroup>
+
+    <Error Condition="!Exists('$(_DotSwiftDylibPath)')"
+           Text="[DotSwift] Could not locate NativeAOT dynamic library in '$(PublishDir)'. Ensure PublishAot=true and NativeLib=Shared." />
+
+    <Message Importance="high" Text="[DotSwift] Packaging Swift library from $(_DotSwiftDylibPath) into $(_DotSwiftNormalizedOutputDir)" />
+    <Exec Command="&quot;$(_DotSwiftDotnetHost)&quot; --roll-forward Major &quot;$(DotSwiftToolDll)&quot; package --manifest &quot;$(DotSwiftManifestFile)&quot; --module &quot;$(DotSwiftModuleName)&quot; --native-lib &quot;$(_DotSwiftDylibPath)&quot; --output &quot;$(_DotSwiftNormalizedOutputDir)&quot; --macos-min &quot;$(DotSwiftMacOSMinVersion)&quot; --xcframework $(DotSwiftCreateXCFramework)" />
+  </Target>
+</Project>

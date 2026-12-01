@@ -1,0 +1,19 @@
+<Project>
+  <PropertyGroup>
+    <Version>0.1.0</Version>
+    <Authors>Brandon Wong</Authors>
+    <Company>Brandon Wong</Company>
+    <Copyright>Copyright (c) 2026 Brandon Wong</Copyright>
+    <Description>Automatic C ABI, XCFramework, and idiomatic Swift package generator for .NET NativeAOT backends.</Description>
+    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/brandonw3612/DotSwift</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/brandonw3612/DotSwift</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <EmbedUntrackedSources>true</EmbedUntrackedSources>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <Deterministic>true</Deterministic>
+  </PropertyGroup>
+</Project>

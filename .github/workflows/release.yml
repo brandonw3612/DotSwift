@@ -1,0 +1,139 @@
+name: Release & Publish NuGet
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Package version to pack/publish (e.g. 0.1.0 or 0.2.0-preview.1; defaults to Directory.Build.props)"
+        required: false
+        type: string
+      dry_run:
+        description: "Run tests and pack without pushing to NuGet.org or creating a GitHub Release"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  publish:
+    name: Test, Pack & Publish DotSwift
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+
+      - name: Resolve package version
+        id: version
+        shell: bash
+        run: |
+          if [[ "${{ github.event_name }}" == "push" ]]; then
+            RAW_VERSION="${GITHUB_REF_NAME#v}"
+            TAG_NAME="${GITHUB_REF_NAME}"
+          elif [[ -n "${{ inputs.version }}" ]]; then
+            RAW_VERSION="${{ inputs.version }}"
+            RAW_VERSION="${RAW_VERSION#v}"
+            TAG_NAME="v${RAW_VERSION}"
+          else
+            RAW_VERSION="$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' Directory.Build.props | head -n 1 | tr -d '[:space:]')"
+            TAG_NAME="v${RAW_VERSION}"
+          fi
+
+          if [[ -z "${RAW_VERSION}" ]]; then
+            echo "Failed to determine package version." >&2
+            exit 1
+          fi
+
+          IS_PRERELEASE="false"
+          if [[ "${RAW_VERSION}" == *-* ]]; then
+            IS_PRERELEASE="true"
+          fi
+
+          echo "value=${RAW_VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "tag=${TAG_NAME}" >> "${GITHUB_OUTPUT}"
+          echo "prerelease=${IS_PRERELEASE}" >> "${GITHUB_OUTPUT}"
+          echo "Resolved DotSwift version: ${RAW_VERSION} (tag: ${TAG_NAME}, prerelease: ${IS_PRERELEASE})"
+
+      - name: Restore dependencies
+        run: dotnet restore DotSwift.slnx
+
+      - name: Build and run xUnit tests
+        run: dotnet test DotSwift.slnx -c Release --no-restore --verbosity normal
+
+      - name: Pack NuGet package
+        run: |
+          dotnet pack src/DotSwift/DotSwift.csproj \
+            -c Release \
+            -p:Version="${{ steps.version.outputs.value }}" \
+            -p:ContinuousIntegrationBuild=true \
+            -o artifacts/nupkg
+
+      - name: Inspect package contents
+        run: |
+          ls -la artifacts/nupkg
+          unzip -l "artifacts/nupkg/DotSwift.${{ steps.version.outputs.value }}.nupkg"
+
+      - name: Upload NuGet artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dotswift-${{ steps.version.outputs.value }}
+          path: |
+            artifacts/nupkg/*.nupkg
+            artifacts/nupkg/*.snupkg
+
+      - name: Verify NuGet Trusted Publishing user variable
+        if: ${{ github.event_name == 'push' || inputs.dry_run != true }}
+        env:
+          NUGET_USER: ${{ vars.NUGET_USER }}
+        run: |
+          if [[ -z "${NUGET_USER}" ]]; then
+            echo "Missing repository variable 'NUGET_USER' (your NuGet.org username). Configure it in Repository Settings -> Secrets and variables -> Actions -> Variables." >&2
+            exit 1
+          fi
+
+      - name: NuGet Login (Trusted Publishing / OIDC)
+        id: login
+        if: ${{ github.event_name == 'push' || inputs.dry_run != true }}
+        uses: NuGet/login@v1
+        with:
+          user: ${{ vars.NUGET_USER }}
+
+      - name: Push package to NuGet.org
+        if: ${{ github.event_name == 'push' || inputs.dry_run != true }}
+        run: |
+          dotnet nuget push "artifacts/nupkg/DotSwift.${{ steps.version.outputs.value }}.nupkg" \
+            --api-key "${{ steps.login.outputs.NUGET_API_KEY }}" \
+            --source "https://api.nuget.org/v3/index.json" \
+            --skip-duplicate
+
+      - name: Create GitHub Release
+        if: ${{ github.event_name == 'push' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          PRERELEASE_FLAG=""
+          if [[ "${{ steps.version.outputs.prerelease }}" == "true" ]]; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
+
+          gh release create "${{ steps.version.outputs.tag }}" \
+            "artifacts/nupkg/DotSwift.${{ steps.version.outputs.value }}.nupkg" \
+            "artifacts/nupkg/DotSwift.${{ steps.version.outputs.value }}.snupkg" \
+            --title "DotSwift ${{ steps.version.outputs.tag }}" \
+            --generate-notes \
+            ${PRERELEASE_FLAG}

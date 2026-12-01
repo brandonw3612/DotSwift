@@ -1,0 +1,26 @@
+/build/
+/publish/
+/lib/
+.local/
+
+# .NET
+bin/
+obj/
+*.user
+*.suo
+*.nupkg
+*.snupkg
+artifacts/
+
+# Swift / Xcode
+.build/
+.swiftpm/
+xcuserdata/
+*.xcworkspace
+DerivedData/
+Package.resolved
+
+# macOS / IDEs
+.DS_Store
+.idea/
+.vscode/

@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/DotSwift/DotSwift.csproj" />
+    <Project Path="src/DotSwift.Generator/DotSwift.Generator.csproj" />
+    <Project Path="src/DotSwift.Tool/DotSwift.Tool.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/DotSwift.Tests/DotSwift.Tests.csproj" />
+  </Folder>
+</Solution>
