@@ -11,7 +11,8 @@
   <PropertyGroup Condition="'$(DotSwiftEnabled)' == 'true'">
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <DotSwiftPackageOnBuild Condition="'$(DotSwiftPackageOnBuild)' == ''">true</DotSwiftPackageOnBuild>
-    <CompilerGeneratedFilesOutputPath Condition="'$(CompilerGeneratedFilesOutputPath)' == ''">$(BaseIntermediateOutputPath)dotswift-generated</CompilerGeneratedFilesOutputPath>
+    <!-- Microsoft.NET.Sdk defaults CompilerGeneratedFilesOutputPath to $(IntermediateOutputPath)generated before NuGet targets evaluate; keep the same fallback if unset. -->
+    <CompilerGeneratedFilesOutputPath Condition="'$(CompilerGeneratedFilesOutputPath)' == ''">$(IntermediateOutputPath)generated</CompilerGeneratedFilesOutputPath>
 
     <DotSwiftModuleName Condition="'$(DotSwiftModuleName)' == ''">$(AssemblyName)</DotSwiftModuleName>
     <DotSwiftOutputDir Condition="'$(DotSwiftOutputDir)' == ''">$(MSBuildProjectDirectory)/artifacts/$(DotSwiftModuleName)</DotSwiftOutputDir>
@@ -20,17 +21,35 @@
 
     <_DotSwiftDotnetHost Condition="'$(DOTNET_HOST_PATH)' != ''">$(DOTNET_HOST_PATH)</_DotSwiftDotnetHost>
     <_DotSwiftDotnetHost Condition="'$(_DotSwiftDotnetHost)' == ''">dotnet</_DotSwiftDotnetHost>
-    <DotSwiftToolDll Condition="'$(DotSwiftToolDll)' == ''">$(MSBuildThisFileDirectory)../tools/net8.0/any/DotSwift.Tool.dll</DotSwiftToolDll>
-    <DotSwiftManifestFile>$(CompilerGeneratedFilesOutputPath)/DotSwift.Generator/DotSwift.Generator.SwiftExportGenerator/DotSwift.Manifest.g.cs</DotSwiftManifestFile>
+    <DotSwiftToolDll Condition="'$(DotSwiftToolDll)' == ''">$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)', '..', 'tools', 'net8.0', 'any', 'DotSwift.Tool.dll'))</DotSwiftToolDll>
+    <DotSwiftManifestFile>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(CompilerGeneratedFilesOutputPath)', 'DotSwift.Generator', 'DotSwift.Generator.SwiftExportGenerator', 'DotSwift.Manifest.g.cs'))</DotSwiftManifestFile>
 
     <!-- Resolve relative paths and strip trailing directory separators for safe CLI quoting -->
-    <_DotSwiftNormalizedOutputDir>$([System.IO.Path]::TrimEndingDirectorySeparator($([System.IO.Path]::GetFullPath('$(DotSwiftOutputDir)', '$(MSBuildProjectDirectory)'))))</_DotSwiftNormalizedOutputDir>
+    <_DotSwiftNormalizedOutputDir>$([System.IO.Path]::TrimEndingDirectorySeparator($([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(DotSwiftOutputDir)'))))</_DotSwiftNormalizedOutputDir>
   </PropertyGroup>
 
   <!-- Prevent compiler-generated files emitted to disk from being compiled twice -->
   <ItemGroup Condition="'$(DotSwiftEnabled)' == 'true'">
     <Compile Remove="$(CompilerGeneratedFilesOutputPath)/**/*.cs" />
   </ItemGroup>
+
+  <!--
+    Validate that NativeAOT is properly enabled and restored before auto-publishing or publishing.
+    Because NuGet runs restore with ExcludeRestorePackageImports=true, setting PublishAot=true in
+    DotSwift.props cannot restore Microsoft.DotNet.ILCompiler; the consumer Bridge .csproj must
+    declare <PublishAot>true</PublishAot> directly so CopyNativeBinary and NativeAOT targets run.
+  -->
+  <Target Name="_DotSwiftValidateNativeAot"
+          BeforeTargets="Publish"
+          Condition="'$(DotSwiftEnabled)' == 'true'
+                     and '$(DesignTimeBuild)' != 'true'">
+    <Error Condition="'$(PublishAot)' != 'true'"
+           Code="DSW100"
+           Text="[DotSwift] NativeAOT is not enabled for '$(MSBuildProjectName)'. Add &lt;PublishAot&gt;true&lt;/PublishAot&gt; to '$(MSBuildProjectFile)' and restore packages (or pass -p:DotSwiftPackageOnBuild=false for a managed-only build)." />
+    <Error Condition="'$(PublishAot)' == 'true' and '$(ILCompilerTargetsPath)' == ''"
+           Code="DSW101"
+           Text="[DotSwift] NativeAOT compiler targets (Microsoft.DotNet.ILCompiler) were not imported for '$(MSBuildProjectName)'. Ensure &lt;PublishAot&gt;true&lt;/PublishAot&gt; is declared in '$(MSBuildProjectFile)' (or Directory.Build.props) and run 'dotnet restore'." />
+  </Target>
 
   <!--
     When DotSwiftPackageOnBuild=true (default), every `dotnet build` (or IDE Build)
@@ -42,6 +61,7 @@
   -->
   <Target Name="DotSwiftAutoPublishOnBuild"
           AfterTargets="Build"
+          DependsOnTargets="_DotSwiftValidateNativeAot"
           Condition="'$(DotSwiftEnabled)' == 'true'
                      and '$(DotSwiftPackageOnBuild)' == 'true'
                      and '$(DesignTimeBuild)' != 'true'
@@ -60,10 +80,10 @@
     <MSBuild Condition="'$(RuntimeIdentifier)' != ''"
              Projects="$(MSBuildProjectFullPath)"
              Targets="Publish"
-             Properties="_IsPublishing=true;_DotSwiftInAutoPublish=true;NoBuild=true;BuildProjectReferences=false;Configuration=$(Configuration);RuntimeIdentifier=$(_DotSwiftTargetRid);SelfContained=true" />
+             Properties="_IsPublishing=true;_DotSwiftInAutoPublish=true;NoBuild=true;BuildProjectReferences=false;Configuration=$(Configuration);RuntimeIdentifier=$(_DotSwiftTargetRid);SelfContained=true;PublishAot=$(PublishAot)" />
 
     <Exec Condition="'$(RuntimeIdentifier)' == ''"
-          Command="&quot;$(_DotSwiftDotnetHost)&quot; publish &quot;$(MSBuildProjectFullPath)&quot; -c &quot;$(Configuration)&quot; -r &quot;$(_DotSwiftTargetRid)&quot; --self-contained -p:_DotSwiftInAutoPublish=true" />
+          Command="&quot;$(_DotSwiftDotnetHost)&quot; publish &quot;$(MSBuildProjectFullPath)&quot; -c &quot;$(Configuration)&quot; -r &quot;$(_DotSwiftTargetRid)&quot; --self-contained -p:PublishAot=$(PublishAot) -p:_DotSwiftInAutoPublish=true" />
   </Target>
 
   <!-- Fallback: if user explicitly disables DotSwiftPackageOnBuild, still refresh C header & Swift sources on CoreCompile -->
@@ -86,9 +106,10 @@
                      and Exists('$(DotSwiftManifestFile)')
                      and Exists('$(DotSwiftToolDll)')">
     <PropertyGroup>
-      <_DotSwiftDylibPath>$(PublishDir)$(AssemblyName).dylib</_DotSwiftDylibPath>
-      <_DotSwiftDylibPath Condition="!Exists('$(_DotSwiftDylibPath)') and Exists('$(PublishDir)lib$(AssemblyName).dylib')">$(PublishDir)lib$(AssemblyName).dylib</_DotSwiftDylibPath>
-      <_DotSwiftDylibPath Condition="!Exists('$(_DotSwiftDylibPath)') and Exists('$(NativeBinary)')">$(NativeBinary)</_DotSwiftDylibPath>
+      <_DotSwiftNormalizedPublishDir>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(PublishDir)'))</_DotSwiftNormalizedPublishDir>
+      <_DotSwiftDylibPath>$(_DotSwiftNormalizedPublishDir)$(AssemblyName).dylib</_DotSwiftDylibPath>
+      <_DotSwiftDylibPath Condition="!Exists('$(_DotSwiftDylibPath)') and Exists('$(_DotSwiftNormalizedPublishDir)lib$(AssemblyName).dylib')">$(_DotSwiftNormalizedPublishDir)lib$(AssemblyName).dylib</_DotSwiftDylibPath>
+      <_DotSwiftDylibPath Condition="!Exists('$(_DotSwiftDylibPath)') and '$(NativeBinary)' != '' and Exists('$(NativeBinary)')">$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(NativeBinary)'))</_DotSwiftDylibPath>
     </PropertyGroup>
 
     <Error Condition="!Exists('$(_DotSwiftDylibPath)')"

@@ -2,11 +2,15 @@
   <!--
     Properties that must be visible before Microsoft.NET.Sdk.targets evaluates.
     All defaults use Condition="... == ''" so the consumer Bridge .csproj can freely override them.
-    Note: RuntimeIdentifier is intentionally NOT forced here so first-time `dotnet build` never hits
-    NETSDK1047 before NuGet restores a RID-specific assets graph.
+    Notes:
+    - PublishAot is intentionally NOT defaulted here: NuGet runs restore with
+      ExcludeRestorePackageImports=true, so a NuGet .props file cannot trigger the SDK's
+      implicit Microsoft.DotNet.ILCompiler package restore. Consumer Bridge projects must
+      declare <PublishAot>true</PublishAot> directly in their .csproj (or Directory.Build.props).
+    - RuntimeIdentifier is intentionally NOT forced here so first-time `dotnet build` never hits
+      NETSDK1047 before NuGet restores a RID-specific assets graph.
   -->
   <PropertyGroup>
-    <PublishAot Condition="'$(PublishAot)' == ''">true</PublishAot>
     <NativeLib Condition="'$(NativeLib)' == ''">Shared</NativeLib>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <EmitCompilerGeneratedFiles Condition="'$(EmitCompilerGeneratedFiles)' == ''">true</EmitCompilerGeneratedFiles>

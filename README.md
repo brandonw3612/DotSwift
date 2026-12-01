@@ -281,7 +281,7 @@ For multi-architecture Universal macOS (`arm64` + `x64`) or combined macOS + iOS
 
 ```bash
 dotnet --roll-forward Major DotSwift.Tool.dll package \
-  --manifest obj/Debug/net8.0/dotswift-generated/DotSwift.Generator/DotSwift.Generator.SwiftExportGenerator/DotSwift.Manifest.g.cs \
+  --manifest obj/Debug/net8.0/generated/DotSwift.Generator/DotSwift.Generator.SwiftExportGenerator/DotSwift.Manifest.g.cs \
   --module MyAppCore \
   --slice macos=publish/osx-arm64/MyApp.Bridge.dylib \
   --slice macos=publish/osx-x64/MyApp.Bridge.dylib \
@@ -304,6 +304,8 @@ Same-platform architecture slices are merged automatically with `lipo`, adjacent
 | `DSW004` | Multiple exported .NET types map to the same Swift type name (use `Name = "..."` to disambiguate). |
 | `DSW005` | Parameter uses an unsupported `ref` or `out` modifier (only by-value and `in` parameters are supported). |
 | `DSW006` | Invalid `[SwiftUnion]` / `[JsonDerivedType]` definition (invalid base type, empty variants, or abstract/unrelated variant). |
+| `DSW100` | NativeAOT is not enabled on the Bridge project (missing `<PublishAot>true</PublishAot>` in `.csproj`). |
+| `DSW101` | `Microsoft.DotNet.ILCompiler` targets were not imported during restore (ensure `<PublishAot>true</PublishAot>` is set in `.csproj` and run `dotnet restore`). |
 
 ---
 
