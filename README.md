@@ -272,12 +272,18 @@ All properties can be overridden in your Bridge `.csproj`:
 | `DotSwiftPackageOnBuild` | `true` | Automatically runs NativeAOT publish and packages the Swift library on `dotnet build`. Pass `-p:DotSwiftPackageOnBuild=false` for managed-only builds. |
 | `DotSwiftMacOSMinVersion` | `13.0` | Minimum macOS deployment version written to `Package.swift` and `Info.plist`. |
 | `DotSwiftCreateXCFramework` | `true` | Emits an `.xcframework` bundle (`false` emits a plain `.framework`). |
+| `DotSwiftIncludeExtraNativeLibs` | `true` | Automatically packages additional `.dylib` files from `PublishDir` (such as NuGet native dependencies like `libe_sqlite3.dylib`) as sibling `.xcframework` binary targets and resolves them at runtime. |
+
+You can also customize extra native dependencies with MSBuild items in your Bridge `.csproj`:
+
+- `<DotSwiftExtraNativeLib Include="path/to/custom.dylib" />` — explicitly include an additional `.dylib` outside `PublishDir`.
+- `<DotSwiftExcludeNativeLib Include="libunwanted.dylib" />` — exclude a specific `.dylib` from automatic packaging.
 
 ---
 
 ### Multi-Platform XCFramework Packaging
 
-For multi-architecture Universal macOS (`arm64` + `x64`) or combined macOS + iOS / iOS Simulator `XCFramework`s, publish each target RID and invoke `DotSwift.Tool`:
+For multi-architecture Universal macOS (`arm64` + `x64`) or combined macOS + iOS / iOS Simulator `XCFramework`s, publish each target RID and invoke `DotSwift.Tool` (pass `--extra-slice` for any NuGet native `.dylib` dependencies):
 
 ```bash
 dotnet --roll-forward Major DotSwift.Tool.dll package \
@@ -287,6 +293,8 @@ dotnet --roll-forward Major DotSwift.Tool.dll package \
   --slice macos=publish/osx-x64/MyApp.Bridge.dylib \
   --slice ios=publish/ios-arm64/MyApp.Bridge.dylib \
   --slice ios-simulator=publish/iossimulator-arm64/MyApp.Bridge.dylib \
+  --extra-slice macos=publish/osx-arm64/libe_sqlite3.dylib \
+  --extra-slice macos=publish/osx-x64/libe_sqlite3.dylib \
   --output artifacts/MyAppCore
 ```
 

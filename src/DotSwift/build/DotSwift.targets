@@ -18,6 +18,7 @@
     <DotSwiftOutputDir Condition="'$(DotSwiftOutputDir)' == ''">$(MSBuildProjectDirectory)/artifacts/$(DotSwiftModuleName)</DotSwiftOutputDir>
     <DotSwiftMacOSMinVersion Condition="'$(DotSwiftMacOSMinVersion)' == ''">13.0</DotSwiftMacOSMinVersion>
     <DotSwiftCreateXCFramework Condition="'$(DotSwiftCreateXCFramework)' == ''">true</DotSwiftCreateXCFramework>
+    <DotSwiftIncludeExtraNativeLibs Condition="'$(DotSwiftIncludeExtraNativeLibs)' == ''">true</DotSwiftIncludeExtraNativeLibs>
 
     <_DotSwiftDotnetHost Condition="'$(DOTNET_HOST_PATH)' != ''">$(DOTNET_HOST_PATH)</_DotSwiftDotnetHost>
     <_DotSwiftDotnetHost Condition="'$(_DotSwiftDotnetHost)' == ''">dotnet</_DotSwiftDotnetHost>
@@ -31,6 +32,16 @@
   <!-- Prevent compiler-generated files emitted to disk from being compiled twice -->
   <ItemGroup Condition="'$(DotSwiftEnabled)' == 'true'">
     <Compile Remove="$(CompilerGeneratedFilesOutputPath)/**/*.cs" />
+  </ItemGroup>
+
+  <!-- Reserve full Mach-O header padding on Apple platforms so install_name_tool can rewrite install names, dependencies, and LC_RPATH -->
+  <ItemGroup Condition="'$(DotSwiftEnabled)' == 'true'
+                        and ('$(_IsApplePlatform)' == 'true'
+                             or $([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('osx'))
+                             or $([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('ios'))
+                             or $([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('maccatalyst'))
+                             or $([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('tvos')))">
+    <LinkerArg Include="-Wl,-headerpad_max_install_names" />
   </ItemGroup>
 
   <!--
@@ -80,10 +91,10 @@
     <MSBuild Condition="'$(RuntimeIdentifier)' != ''"
              Projects="$(MSBuildProjectFullPath)"
              Targets="Publish"
-             Properties="_IsPublishing=true;_DotSwiftInAutoPublish=true;NoBuild=true;BuildProjectReferences=false;Configuration=$(Configuration);RuntimeIdentifier=$(_DotSwiftTargetRid);SelfContained=true;PublishAot=$(PublishAot)" />
+             Properties="_IsPublishing=true;_DotSwiftInAutoPublish=true;NoBuild=true;BuildProjectReferences=false;Configuration=$(Configuration);RuntimeIdentifier=$(_DotSwiftTargetRid);SelfContained=true" />
 
     <Exec Condition="'$(RuntimeIdentifier)' == ''"
-          Command="&quot;$(_DotSwiftDotnetHost)&quot; publish &quot;$(MSBuildProjectFullPath)&quot; -c &quot;$(Configuration)&quot; -r &quot;$(_DotSwiftTargetRid)&quot; --self-contained -p:PublishAot=$(PublishAot) -p:_DotSwiftInAutoPublish=true" />
+          Command="&quot;$(_DotSwiftDotnetHost)&quot; publish &quot;$(MSBuildProjectFullPath)&quot; -c &quot;$(Configuration)&quot; -r &quot;$(_DotSwiftTargetRid)&quot; --self-contained -p:_DotSwiftInAutoPublish=true" />
   </Target>
 
   <!-- Fallback: if user explicitly disables DotSwiftPackageOnBuild, still refresh C header & Swift sources on CoreCompile -->
@@ -98,9 +109,9 @@
     <Exec Command="&quot;$(_DotSwiftDotnetHost)&quot; --roll-forward Major &quot;$(DotSwiftToolDll)&quot; generate --manifest &quot;$(DotSwiftManifestFile)&quot; --module &quot;$(DotSwiftModuleName)&quot; --output &quot;$(_DotSwiftNormalizedOutputDir)&quot; --macos-min &quot;$(DotSwiftMacOSMinVersion)&quot;" />
   </Target>
 
-  <!-- Package NativeAOT dynamic library + C header + Swift sources into an out-of-the-box Swift Package (with XCFramework) -->
+  <!-- Package NativeAOT dynamic library + extra native .dylib dependencies + C header + Swift sources into an out-of-the-box Swift Package (with XCFramework) -->
   <Target Name="DotSwiftPackageSwiftLibrary"
-          AfterTargets="CopyNativeBinary"
+          AfterTargets="CopyNativeBinary;_CopyAotSymbols"
           Condition="'$(DotSwiftEnabled)' == 'true'
                      and '$(DesignTimeBuild)' != 'true'
                      and Exists('$(DotSwiftManifestFile)')
@@ -115,7 +126,26 @@
     <Error Condition="!Exists('$(_DotSwiftDylibPath)')"
            Text="[DotSwift] Could not locate NativeAOT dynamic library in '$(PublishDir)'. Ensure PublishAot=true and NativeLib=Shared." />
 
+    <ItemGroup>
+      <_DotSwiftExtraDylibs Remove="@(_DotSwiftExtraDylibs)" />
+      <_DotSwiftExtraDylibs Include="$(_DotSwiftNormalizedPublishDir)*.dylib"
+                            Condition="'$(DotSwiftIncludeExtraNativeLibs)' == 'true'" />
+      <_DotSwiftExtraDylibs Include="@(DotSwiftExtraNativeLib)" />
+      <_DotSwiftExtraDylibs Remove="$(_DotSwiftDylibPath)" />
+      <_DotSwiftExtraDylibs Remove="$(_DotSwiftNormalizedPublishDir)$(AssemblyName).dylib" />
+      <_DotSwiftExtraDylibs Remove="$(_DotSwiftNormalizedPublishDir)lib$(AssemblyName).dylib" />
+      <_DotSwiftExtraDylibs Remove="@(DotSwiftExcludeNativeLib->'$(_DotSwiftNormalizedPublishDir)%(Identity)')" />
+      <_DotSwiftExtraDylibs Remove="@(DotSwiftExcludeNativeLib)" />
+    </ItemGroup>
+
+    <PropertyGroup>
+      <_DotSwiftExtraLibArgs>@(_DotSwiftExtraDylibs->'--extra-lib &quot;%(FullPath)&quot;', ' ')</_DotSwiftExtraLibArgs>
+    </PropertyGroup>
+
     <Message Importance="high" Text="[DotSwift] Packaging Swift library from $(_DotSwiftDylibPath) into $(_DotSwiftNormalizedOutputDir)" />
-    <Exec Command="&quot;$(_DotSwiftDotnetHost)&quot; --roll-forward Major &quot;$(DotSwiftToolDll)&quot; package --manifest &quot;$(DotSwiftManifestFile)&quot; --module &quot;$(DotSwiftModuleName)&quot; --native-lib &quot;$(_DotSwiftDylibPath)&quot; --output &quot;$(_DotSwiftNormalizedOutputDir)&quot; --macos-min &quot;$(DotSwiftMacOSMinVersion)&quot; --xcframework $(DotSwiftCreateXCFramework)" />
+    <Message Importance="high"
+             Condition="'@(_DotSwiftExtraDylibs)' != ''"
+             Text="[DotSwift] Including extra native libraries: @(_DotSwiftExtraDylibs->'%(Filename)%(Extension)', ', ')" />
+    <Exec Command="&quot;$(_DotSwiftDotnetHost)&quot; --roll-forward Major &quot;$(DotSwiftToolDll)&quot; package --manifest &quot;$(DotSwiftManifestFile)&quot; --module &quot;$(DotSwiftModuleName)&quot; --native-lib &quot;$(_DotSwiftDylibPath)&quot; $(_DotSwiftExtraLibArgs) --output &quot;$(_DotSwiftNormalizedOutputDir)&quot; --macos-min &quot;$(DotSwiftMacOSMinVersion)&quot; --xcframework $(DotSwiftCreateXCFramework)" />
   </Target>
 </Project>

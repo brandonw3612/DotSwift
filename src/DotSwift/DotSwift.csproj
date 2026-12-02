@@ -15,6 +15,10 @@
     <NoWarn>$(NoWarn);NU5128;CS1591</NoWarn>
   </PropertyGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="DotSwift.Tests" />
+  </ItemGroup>
+
   <!-- Ensure generator and tool are built before packing DotSwift -->
   <ItemGroup>
     <ProjectReference Include="..\DotSwift.Generator\DotSwift.Generator.csproj"

@@ -139,6 +139,34 @@ internal sealed class CommandLineOptions
     }
 
     /// <summary>
+    /// Parses a <c>--extra-slice</c> argument formatted as <c>&lt;macos|ios|ios-simulator&gt;=&lt;dylib&gt;[;&lt;dsym&gt;]</c>,
+    /// deriving the logical library name from the file stem and discovering any adjacent <c>.dSYM</c> bundle.
+    /// </summary>
+    /// <param name="specification">The raw extra-slice argument string.</param>
+    /// <returns>A parsed <see cref="ExtraNativeLibrarySlice"/> record.</returns>
+    /// <exception cref="ArgumentException">
+    /// Thrown when <paramref name="specification"/> does not match the expected syntax or specifies an unsupported platform token.
+    /// </exception>
+    public static ExtraNativeLibrarySlice ParseExtraSlice(string specification)
+    {
+        var slice = ParseSlice(specification);
+        string fileName = Path.GetFileName(slice.BinaryPath);
+        string stem = StripDylibExtension(fileName);
+        return new ExtraNativeLibrarySlice(stem, slice.Platform, slice.BinaryPath, slice.DsymPath, fileName);
+    }
+
+    /// <summary>
+    /// Strips a trailing <c>.dylib</c> extension (case-insensitive) from <paramref name="fileName"/>,
+    /// falling back to <see cref="Path.GetFileNameWithoutExtension(string)"/> for other extensions.
+    /// </summary>
+    /// <param name="fileName">The dynamic library filename to strip.</param>
+    /// <returns>The filename stem without its <c>.dylib</c> suffix.</returns>
+    internal static string StripDylibExtension(string fileName)
+        => fileName.EndsWith(".dylib", StringComparison.OrdinalIgnoreCase)
+            ? fileName.Substring(0, fileName.Length - ".dylib".Length)
+            : Path.GetFileNameWithoutExtension(fileName);
+
+    /// <summary>
     /// Writes CLI usage instructions for <c>DotSwift.Tool</c> to standard output.
     /// </summary>
     public static void PrintUsage()
@@ -146,7 +174,7 @@ internal sealed class CommandLineOptions
         Console.WriteLine("DotSwift.Tool - Generates C headers, Swift bindings, and Swift packages for .NET NativeAOT.");
         Console.WriteLine("Usage:");
         Console.WriteLine("  dotnet DotSwift.Tool.dll generate --manifest <path> --module <name> --output <dir> [--macos-min 13.0] [--ios-min 16.0]");
-        Console.WriteLine("  dotnet DotSwift.Tool.dll package  --manifest <path> --module <name> --native-lib <dylib> --output <dir> [--macos-min 13.0] [--xcframework true]");
-        Console.WriteLine("  dotnet DotSwift.Tool.dll package  --manifest <path> --module <name> --slice macos=<arm64.dylib> --slice macos=<x64.dylib> --slice ios=<ios.dylib> --output <dir>");
+        Console.WriteLine("  dotnet DotSwift.Tool.dll package  --manifest <path> --module <name> --native-lib <dylib> [--extra-lib <dylib>...] --output <dir> [--macos-min 13.0] [--xcframework true]");
+        Console.WriteLine("  dotnet DotSwift.Tool.dll package  --manifest <path> --module <name> --slice macos=<arm64.dylib> --slice macos=<x64.dylib> --slice ios=<ios.dylib> [--extra-slice macos=<dep.dylib>...] --output <dir>");
     }
 }

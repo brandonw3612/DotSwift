@@ -78,13 +78,20 @@ internal static class CSharpBridgeEmitter
     }
 
     /// <summary>
-    /// Emits module-scoped native memory deallocators, exception serialization, cancellation bridge entry points,
-    /// and unmanaged async/stream callback dispatch helpers.
+    /// Emits the module initializer that registers <c>DotSwiftNativeLibraryResolver</c>, module-scoped native memory
+    /// deallocators, exception serialization, cancellation bridge entry points, and unmanaged async/stream callback
+    /// dispatch helpers.
     /// </summary>
     /// <param name="sb">The destination C# source builder.</param>
     /// <param name="module">The exported module IR.</param>
     private static void EmitRuntimeHelpers(StringBuilder sb, ExportedModule module)
     {
+        sb.AppendLine("    [global::System.Runtime.CompilerServices.ModuleInitializer]");
+        sb.AppendLine("    internal static void __InitializeNativeLibraryResolver()");
+        sb.AppendLine("    {");
+        sb.AppendLine("        global::DotSwift.Runtime.DotSwiftNativeLibraryResolver.Register();");
+        sb.AppendLine("    }");
+        sb.AppendLine();
         sb.AppendLine($"    [UnmanagedCallersOnly(EntryPoint = \"{module.FreeStringEntryPoint}\")]");
         sb.AppendLine("    public static unsafe void __FreeString(byte* ptr)");
         sb.AppendLine("    {");
