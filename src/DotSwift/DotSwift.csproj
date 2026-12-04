@@ -8,7 +8,7 @@
     <PackageTags>swift;swiftui;nativeaot;interop;source-generator;xcframework;macos;ios;dotnet</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageIcon Condition="Exists('..\..\assets\icon.png')">icon.png</PackageIcon>
-    <PackageReleaseNotes>Initial 0.1.0 release: non-invasive [SwiftStatic]/[SwiftObject]/[SwiftUnion]/[SwiftExport] attributes, directional binary wire serialization, async/await and IAsyncEnumerable streaming with cancellation, polymorphic unions and object hierarchies, Roslyn pure-value incremental caching, and automatic Swift Package + XCFramework generation for .NET 8+ NativeAOT.</PackageReleaseNotes>
+    <PackageReleaseNotes>0.2.0: Added Swift callbacks (sync/async Action, Func, custom delegates) and reverse [SwiftProtocol] interfaces, automatic bundling and runtime resolution of extra native dylibs as XCFrameworks, PublishAot validation diagnostics (DSW100/DSW101) with normalized generated paths, and Apache 2.0 LICENSE alignment.</PackageReleaseNotes>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
@@ -35,7 +35,7 @@
 
   <!-- NuGet README and optional package icon -->
   <ItemGroup>
-    <None Include="..\..\README.md" Pack="true" PackagePath="\" />
+    <None Include="..\..\assets\NuGet_README.md" Pack="true" PackagePath="README.md" />
     <None Include="..\..\assets\icon.png" Pack="true" PackagePath="\" Condition="Exists('..\..\assets\icon.png')" />
   </ItemGroup>
 

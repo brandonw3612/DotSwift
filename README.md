@@ -94,7 +94,7 @@ dotnet add MyApp.Bridge package DotSwift
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="DotSwift" Version="0.1.0" />
+    <PackageReference Include="DotSwift" Version="0.2.0" />
     <ProjectReference Include="..\MyApp.Core\MyApp.Core.csproj" />
   </ItemGroup>
 </Project>
