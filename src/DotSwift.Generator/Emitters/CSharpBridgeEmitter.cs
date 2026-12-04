@@ -20,6 +20,10 @@ internal static class CSharpBridgeEmitter
         var codecIdsByFullName = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var dto in module.Dtos) codecIdsByFullName[dto.CSharpFullName] = dto.CodecId;
         foreach (var union in module.Unions) codecIdsByFullName[union.CSharpFullName] = union.CodecId;
+
+        var callbackProxyNamesByFullName = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var cb in module.CallbackInterfaces) callbackProxyNamesByFullName[cb.CSharpFullName] = cb.ProxyClassName;
+
         int tempId = 0;
 
         var sb = new StringBuilder();
@@ -33,25 +37,25 @@ internal static class CSharpBridgeEmitter
         sb.AppendLine("namespace DotSwift.Generated;");
         sb.AppendLine();
 
-        CSharpWireCodecEmitter.EmitCodecClass(sb, module, codecIdsByFullName, ref tempId);
+        CSharpWireCodecEmitter.EmitCodecClass(sb, module, codecIdsByFullName, callbackProxyNamesByFullName, ref tempId);
+
+        foreach (var cb in module.CallbackInterfaces)
+        {
+            sb.AppendLine();
+            CSharpCallbackEmitter.EmitCallbackInterfaceProxy(sb, cb, codecIdsByFullName, callbackProxyNamesByFullName, ref tempId);
+        }
+
         sb.AppendLine();
-        EmitExportsClass(sb, module, codecIdsByFullName, ref tempId);
+        EmitExportsClass(sb, module, codecIdsByFullName, callbackProxyNamesByFullName, ref tempId);
 
         return sb.ToString();
     }
 
-    /// <summary>
-    /// Emits the <c>__DotSwiftExports</c> static class containing memory deallocators, async/stream helpers,
-    /// top-level static exports, and stateful object exports.
-    /// </summary>
-    /// <param name="sb">The destination C# source builder.</param>
-    /// <param name="module">The exported module IR.</param>
-    /// <param name="codecIdsByFullName">Map from DTO/union full names to codec identifiers.</param>
-    /// <param name="tempId">Counter for unique temporary local variable names.</param>
     private static void EmitExportsClass(
         StringBuilder sb,
         ExportedModule module,
         Dictionary<string, string> codecIdsByFullName,
+        Dictionary<string, string> callbackProxyNamesByFullName,
         ref int tempId)
     {
         sb.AppendLine("internal static class __DotSwiftExports");
@@ -65,13 +69,13 @@ internal static class CSharpBridgeEmitter
         foreach (var method in module.Methods)
         {
             sb.AppendLine();
-            EmitMethodOrAsync(sb, method, exportIndex++, instanceOwnerType: null, codecIdsByFullName, ref tempId);
+            EmitMethodOrAsync(sb, method, exportIndex++, instanceOwnerType: null, codecIdsByFullName, callbackProxyNamesByFullName, ref tempId);
         }
 
         // Stateful object exports (release, dispose, runtime dispatch, ctors, properties, instance & static methods)
         for (int objectIndex = 0; objectIndex < module.Objects.Length; objectIndex++)
         {
-            EmitObjectExports(sb, module.Objects[objectIndex], objectIndex, ref exportIndex, codecIdsByFullName, ref tempId);
+            EmitObjectExports(sb, module.Objects[objectIndex], objectIndex, ref exportIndex, codecIdsByFullName, callbackProxyNamesByFullName, ref tempId);
         }
 
         sb.AppendLine("}");
@@ -103,6 +107,15 @@ internal static class CSharpBridgeEmitter
         sb.AppendLine("    {");
         sb.AppendLine("        global::DotSwift.Wire.DotSwiftBuffer.Free(buffer);");
         sb.AppendLine("    }");
+        if (module.HasAnyCallbacks)
+        {
+            sb.AppendLine();
+            sb.AppendLine($"    [UnmanagedCallersOnly(EntryPoint = \"{module.AllocBufferEntryPoint}\")]");
+            sb.AppendLine("    public static global::DotSwift.Wire.DotSwiftBuffer __AllocBuffer(int length)");
+            sb.AppendLine("    {");
+            sb.AppendLine("        return global::DotSwift.Runtime.DotSwiftCallbackRuntime.AllocBuffer(length);");
+            sb.AppendLine("    }");
+        }
         sb.AppendLine();
         sb.AppendLine("    private static global::DotSwift.Wire.DotSwiftBuffer __EncodeException(global::System.Exception ex)");
         sb.AppendLine("    {");
@@ -184,6 +197,7 @@ internal static class CSharpBridgeEmitter
         int objectIndex,
         ref int exportIndex,
         Dictionary<string, string> codecIdsByFullName,
+        Dictionary<string, string> callbackProxyNamesByFullName,
         ref int tempId)
     {
         // Release (called by Swift deinit)
@@ -229,7 +243,7 @@ internal static class CSharpBridgeEmitter
         for (int ctorIndex = 0; ctorIndex < exportedObject.Constructors.Length; ctorIndex++)
         {
             sb.AppendLine();
-            EmitObjectConstructor(sb, exportedObject, exportedObject.Constructors[ctorIndex], objectIndex, ctorIndex, codecIdsByFullName, ref tempId);
+            EmitObjectConstructor(sb, exportedObject, exportedObject.Constructors[ctorIndex], objectIndex, ctorIndex, codecIdsByFullName, callbackProxyNamesByFullName, ref tempId);
         }
 
         for (int propIndex = 0; propIndex < exportedObject.Properties.Length; propIndex++)
@@ -244,20 +258,20 @@ internal static class CSharpBridgeEmitter
             if (!string.IsNullOrEmpty(property.SetterEntryPoint))
             {
                 sb.AppendLine();
-                EmitObjectPropertySetter(sb, exportedObject, property, objectIndex, propIndex, codecIdsByFullName, ref tempId);
+                EmitObjectPropertySetter(sb, exportedObject, property, objectIndex, propIndex, codecIdsByFullName, callbackProxyNamesByFullName, ref tempId);
             }
         }
 
         foreach (var method in exportedObject.InstanceMethods)
         {
             sb.AppendLine();
-            EmitMethodOrAsync(sb, method, exportIndex++, instanceOwnerType: exportedObject.CSharpFullName, codecIdsByFullName, ref tempId);
+            EmitMethodOrAsync(sb, method, exportIndex++, instanceOwnerType: exportedObject.CSharpFullName, codecIdsByFullName, callbackProxyNamesByFullName, ref tempId);
         }
 
         foreach (var method in exportedObject.StaticMethods)
         {
             sb.AppendLine();
-            EmitMethodOrAsync(sb, method, exportIndex++, instanceOwnerType: null, codecIdsByFullName, ref tempId);
+            EmitMethodOrAsync(sb, method, exportIndex++, instanceOwnerType: null, codecIdsByFullName, callbackProxyNamesByFullName, ref tempId);
         }
     }
 
@@ -276,37 +290,30 @@ internal static class CSharpBridgeEmitter
         int exportIndex,
         string? instanceOwnerType,
         Dictionary<string, string> codecIdsByFullName,
+        Dictionary<string, string> callbackProxyNamesByFullName,
         ref int tempId)
     {
         if (method.IsStream)
         {
-            EmitStreamMethod(sb, method, exportIndex, instanceOwnerType, codecIdsByFullName, ref tempId);
+            EmitStreamMethod(sb, method, exportIndex, instanceOwnerType, codecIdsByFullName, callbackProxyNamesByFullName, ref tempId);
         }
         else if (method.IsAsync)
         {
-            EmitAsyncMethod(sb, method, exportIndex, instanceOwnerType, codecIdsByFullName, ref tempId);
+            EmitAsyncMethod(sb, method, exportIndex, instanceOwnerType, codecIdsByFullName, callbackProxyNamesByFullName, ref tempId);
         }
         else
         {
-            EmitSyncMethod(sb, method, exportIndex, instanceOwnerType, codecIdsByFullName, ref tempId);
+            EmitSyncMethod(sb, method, exportIndex, instanceOwnerType, codecIdsByFullName, callbackProxyNamesByFullName, ref tempId);
         }
     }
 
-    /// <summary>
-    /// Emits the C ABI entry point, async iterator runner, and per-item binary wire sender for an <c>IAsyncEnumerable&lt;T&gt;</c> method.
-    /// </summary>
-    /// <param name="sb">The destination C# source builder.</param>
-    /// <param name="method">The streaming method descriptor.</param>
-    /// <param name="exportIndex">Unique numeric suffix for generated helper names.</param>
-    /// <param name="instanceOwnerType">Fully qualified owner type for instance methods, or <see langword="null"/> for static methods.</param>
-    /// <param name="codecIdsByFullName">Map from DTO/union full names to codec identifiers.</param>
-    /// <param name="tempId">Counter for unique temporary variable names.</param>
     private static void EmitStreamMethod(
         StringBuilder sb,
         ExportedMethod method,
         int exportIndex,
         string? instanceOwnerType,
         Dictionary<string, string> codecIdsByFullName,
+        Dictionary<string, string> callbackProxyNamesByFullName,
         ref int tempId)
     {
         EmitCallbackMethodEntryPoint(
@@ -317,6 +324,7 @@ internal static class CSharpBridgeEmitter
             runnerName: $"__RunStream_{exportIndex}",
             errorReporterName: "__ReportStreamError",
             codecIdsByFullName,
+            callbackProxyNamesByFullName,
             ref tempId);
 
         sb.AppendLine();
@@ -364,6 +372,7 @@ internal static class CSharpBridgeEmitter
         int exportIndex,
         string? instanceOwnerType,
         Dictionary<string, string> codecIdsByFullName,
+        Dictionary<string, string> callbackProxyNamesByFullName,
         ref int tempId)
     {
         EmitCallbackMethodEntryPoint(
@@ -374,6 +383,7 @@ internal static class CSharpBridgeEmitter
             runnerName: $"__RunAsync_{exportIndex}",
             errorReporterName: "__ReportAsyncError",
             codecIdsByFullName,
+            callbackProxyNamesByFullName,
             ref tempId);
 
         sb.AppendLine();
@@ -434,6 +444,7 @@ internal static class CSharpBridgeEmitter
         string runnerName,
         string errorReporterName,
         Dictionary<string, string> codecIdsByFullName,
+        Dictionary<string, string> callbackProxyNamesByFullName,
         ref int tempId)
     {
         var abiParams = BuildAbiParameters(method.Parameters, hasSelf: instanceOwnerType is not null);
@@ -463,6 +474,7 @@ internal static class CSharpBridgeEmitter
             supportsCancellationHandle: true,
             forwardInModifiers: false,
             codecIdsByFullName,
+            callbackProxyNamesByFullName,
             ref tempId);
 
         var runnerArgs = new List<string>();
@@ -530,7 +542,7 @@ internal static class CSharpBridgeEmitter
         Dictionary<string, string> codecIdsByFullName,
         ref int tempId)
     {
-        sb.AppendLine($"    private static void {methodName}(nint __callbackPtr, nint __context, {CSharpTypeFormatter.FormatManagedType(valueType)} {valueParamName})");
+        sb.AppendLine($"    private static void {methodName}(nint __callbackPtr, nint __context, {CSharpTypeFormatter.FormatExactCSharpType(valueType)} {valueParamName})");
         sb.AppendLine("    {");
         sb.AppendLine("        var __writer = new global::DotSwift.Wire.DotSwiftWireWriter();");
         sb.AppendLine("        try");
@@ -561,6 +573,7 @@ internal static class CSharpBridgeEmitter
         int exportIndex,
         string? instanceOwnerType,
         Dictionary<string, string> codecIdsByFullName,
+        Dictionary<string, string> callbackProxyNamesByFullName,
         ref int tempId)
     {
         string returnType = CSharpTypeFormatter.ToAbiReturnType(method.ReturnType);
@@ -585,6 +598,7 @@ internal static class CSharpBridgeEmitter
             supportsCancellationHandle: false,
             forwardInModifiers: true,
             codecIdsByFullName,
+            callbackProxyNamesByFullName,
             ref tempId);
         string targetPrefix = instanceOwnerType is not null ? "__selfObj" : method.ContainingTypeFullName;
         string invocation = $"{targetPrefix}.{method.CSharpMethodName}({string.Join(", ", callArgs)})";
@@ -614,6 +628,7 @@ internal static class CSharpBridgeEmitter
         int objectIndex,
         int constructorIndex,
         Dictionary<string, string> codecIdsByFullName,
+        Dictionary<string, string> callbackProxyNamesByFullName,
         ref int tempId)
     {
         var abiParams = BuildAbiParameters(constructor.Parameters, hasSelf: false);
@@ -632,6 +647,7 @@ internal static class CSharpBridgeEmitter
             supportsCancellationHandle: false,
             forwardInModifiers: true,
             codecIdsByFullName,
+            callbackProxyNamesByFullName,
             ref tempId);
         sb.AppendLine($"            var __instance = new {exportedObject.CSharpFullName}({string.Join(", ", callArgs)});");
         sb.AppendLine("            return global::DotSwift.Runtime.DotSwiftObjectHandle.Alloc(__instance);");
@@ -689,6 +705,7 @@ internal static class CSharpBridgeEmitter
         int objectIndex,
         int propertyIndex,
         Dictionary<string, string> codecIdsByFullName,
+        Dictionary<string, string> callbackProxyNamesByFullName,
         ref int tempId)
     {
         sb.AppendLine($"    [UnmanagedCallersOnly(EntryPoint = \"{property.SetterEntryPoint}\")]");
@@ -709,6 +726,7 @@ internal static class CSharpBridgeEmitter
             supportsCancellationHandle: false,
             forwardInModifiers: true,
             codecIdsByFullName,
+            callbackProxyNamesByFullName,
             ref tempId);
         sb.AppendLine($"            __instance.{property.CSharpName} = {decoded[0]};");
         sb.AppendLine("        }");
@@ -772,6 +790,7 @@ internal static class CSharpBridgeEmitter
         bool supportsCancellationHandle,
         bool forwardInModifiers,
         Dictionary<string, string> codecIdsByFullName,
+        Dictionary<string, string> callbackProxyNamesByFullName,
         ref int tempId)
     {
         var callArgs = new string[parameters.Length];
@@ -804,7 +823,7 @@ internal static class CSharpBridgeEmitter
                 string readerVar = $"__reader_{i}";
                 string argVar = $"__arg_{i}";
                 sb.AppendLine($"{indent}var {readerVar} = new global::DotSwift.Wire.DotSwiftWireReader(__{parameter.Name}_data, __{parameter.Name}_len);");
-                CSharpWireCodecEmitter.EmitReadValue(sb, parameter.Type, argVar, readerVar, indent, codecIdsByFullName, ref tempId);
+                CSharpWireCodecEmitter.EmitReadValue(sb, parameter.Type, argVar, readerVar, indent, codecIdsByFullName, callbackProxyNamesByFullName, ref tempId);
                 callArgs[i] = emitIn ? $"in {argVar}" : argVar;
             }
             else
@@ -848,6 +867,29 @@ internal static class CSharpBridgeEmitter
                         string objectVar = $"__arg_{i}";
                         sb.AppendLine($"{indent}{parameter.Type.CSharpFullName} {objectVar} = ({parameter.Type.CSharpFullName})global::DotSwift.Runtime.DotSwiftObjectHandle.GetTarget({rawName}, \"{parameter.Type.CSharpFullName}\");");
                         callArgs[i] = emitIn ? $"in {objectVar}" : objectVar;
+                        break;
+                    }
+                    case SwiftTypeKind.Delegate:
+                    {
+                        string delegateVar = $"__arg_{i}";
+                        CSharpCallbackEmitter.EmitWrapDelegate(
+                            sb,
+                            parameter.Type,
+                            rawName,
+                            delegateVar,
+                            indent,
+                            codecIdsByFullName,
+                            callbackProxyNamesByFullName,
+                            ref tempId);
+                        callArgs[i] = emitIn ? $"in {delegateVar}" : delegateVar;
+                        break;
+                    }
+                    case SwiftTypeKind.CallbackInterface:
+                    {
+                        string cbVar = $"__arg_{i}";
+                        string proxyName = callbackProxyNamesByFullName[parameter.Type.CSharpFullName];
+                        sb.AppendLine($"{indent}{parameter.Type.CSharpFullName} {cbVar} = new {proxyName}({rawName});");
+                        callArgs[i] = emitIn ? $"in {cbVar}" : cbVar;
                         break;
                     }
                     default:

@@ -31,6 +31,7 @@ internal static class ManifestEmitter
         sb.AppendLine($"  \"symbolPrefix\": {QuoteJson(module.SymbolPrefix)},");
         sb.AppendLine($"  \"freeStringEntryPoint\": {QuoteJson(module.FreeStringEntryPoint)},");
         sb.AppendLine($"  \"freeBufferEntryPoint\": {QuoteJson(module.FreeBufferEntryPoint)},");
+        sb.AppendLine($"  \"allocBufferEntryPoint\": {QuoteJson(module.AllocBufferEntryPoint)},");
         sb.AppendLine($"  \"cancelCreateEntryPoint\": {QuoteJson(module.CancelCreateEntryPoint)},");
         sb.AppendLine($"  \"cancelTriggerEntryPoint\": {QuoteJson(module.CancelTriggerEntryPoint)},");
         sb.AppendLine($"  \"cancelReleaseEntryPoint\": {QuoteJson(module.CancelReleaseEntryPoint)},");
@@ -39,6 +40,7 @@ internal static class ManifestEmitter
         EmitDtos(sb, module.Dtos);
         EmitUnions(sb, module.Unions);
         EmitObjects(sb, module.Objects);
+        EmitCallbackInterfaces(sb, module.CallbackInterfaces);
 
         sb.AppendLine("  \"methods\": [");
         EmitMethods(sb, module.Methods, "    ");
@@ -285,6 +287,96 @@ internal static class ManifestEmitter
     }
 
     /// <summary>
+    /// Emits the JSON <c>"callbackInterfaces"</c> array property containing <c>[SwiftProtocol]</c> reverse-interface descriptors.
+    /// </summary>
+    private static void EmitCallbackInterfaces(StringBuilder sb, EquatableArray<ExportedCallbackInterface> callbackInterfaces)
+    {
+        sb.AppendLine("  \"callbackInterfaces\": [");
+        for (int i = 0; i < callbackInterfaces.Length; i++)
+        {
+            var cb = callbackInterfaces[i];
+            sb.AppendLine("    {");
+            sb.AppendLine($"      \"name\": {QuoteJson(cb.SwiftName)},");
+            sb.Append("      \"implementedProtocols\": [");
+            for (int j = 0; j < cb.ImplementedProtocols.Length; j++)
+            {
+                if (j > 0) sb.Append(", ");
+                sb.Append(QuoteJson(cb.ImplementedProtocols[j]));
+            }
+            sb.AppendLine("],");
+            sb.AppendLine($"      \"isDisposable\": {(cb.IsDisposable ? "true" : "false")},");
+            if (cb.BaseIsDisposable)
+            {
+                sb.AppendLine("      \"baseIsDisposable\": true,");
+            }
+            if (cb.DisposeMethodId.HasValue)
+            {
+                sb.AppendLine($"      \"disposeMethodId\": {cb.DisposeMethodId.Value},");
+            }
+            if (!string.IsNullOrEmpty(cb.DocComment))
+            {
+                sb.AppendLine($"      \"doc\": {QuoteJson(cb.DocComment!)},");
+            }
+
+            sb.AppendLine("      \"properties\": [");
+            for (int j = 0; j < cb.Properties.Length; j++)
+            {
+                var prop = cb.Properties[j];
+                sb.Append($"        {{\"name\": {QuoteJson(prop.SwiftName)}, \"type\": {FormatTypeRef(prop.Type)}");
+                if (prop.GetterMethodId.HasValue)
+                {
+                    sb.Append($", \"getterMethodId\": {prop.GetterMethodId.Value}");
+                }
+                if (prop.SetterMethodId.HasValue)
+                {
+                    sb.Append($", \"setterMethodId\": {prop.SetterMethodId.Value}");
+                }
+                if (prop.IsInherited)
+                {
+                    sb.Append(", \"isInherited\": true");
+                }
+                if (!string.IsNullOrEmpty(prop.DocComment))
+                {
+                    sb.Append($", \"doc\": {QuoteJson(prop.DocComment!)}");
+                }
+                sb.Append('}');
+                sb.AppendLine(j + 1 < cb.Properties.Length ? "," : string.Empty);
+            }
+            sb.AppendLine("      ],");
+
+            sb.AppendLine("      \"methods\": [");
+            for (int j = 0; j < cb.Methods.Length; j++)
+            {
+                var method = cb.Methods[j];
+                sb.Append($"        {{\"methodId\": {method.MethodId}, \"swiftName\": {QuoteJson(method.SwiftName)}, \"isAsync\": {(method.IsAsync ? "true" : "false")}, \"hasCancellationToken\": {(method.HasCancellationToken ? "true" : "false")}");
+                if (method.IsInherited)
+                {
+                    sb.Append(", \"isInherited\": true");
+                }
+                if (!string.IsNullOrEmpty(method.DocComment))
+                {
+                    sb.Append($", \"doc\": {QuoteJson(method.DocComment!)}");
+                }
+                sb.Append($", \"returnType\": {FormatTypeRef(method.ReturnType)}, \"parameters\": [");
+                bool isFirstParam = true;
+                foreach (var param in method.Parameters)
+                {
+                    if (param.Type.Kind == SwiftTypeKind.CancellationToken) continue;
+                    if (!isFirstParam) sb.Append(", ");
+                    isFirstParam = false;
+                    sb.Append($"{{\"name\": {QuoteJson(param.Name)}, \"type\": {FormatTypeRef(param.Type)}}}");
+                }
+                sb.Append("]}");
+                sb.AppendLine(j + 1 < cb.Methods.Length ? "," : string.Empty);
+            }
+            sb.AppendLine("      ]");
+            sb.Append("    }");
+            sb.AppendLine(i + 1 < callbackInterfaces.Length ? "," : string.Empty);
+        }
+        sb.AppendLine("  ],");
+    }
+
+    /// <summary>
     /// Emits a JSON array of exported method objects at the specified indentation level.
     /// </summary>
     /// <param name="sb">The destination JSON builder.</param>
@@ -378,6 +470,29 @@ internal static class ManifestEmitter
         if (type.ValueType is not null)
         {
             sb.Append($", \"valueType\": {FormatTypeRef(type.ValueType)}");
+        }
+
+        if (type.Kind == SwiftTypeKind.Delegate)
+        {
+            sb.Append($", \"isAsync\": {(type.DelegateIsAsync ? "true" : "false")}");
+            if (type.DelegateHasCancellationToken)
+            {
+                sb.Append(", \"hasCancellationToken\": true");
+            }
+            if (type.DelegateReturnType is not null)
+            {
+                sb.Append($", \"returnType\": {FormatTypeRef(type.DelegateReturnType)}");
+            }
+            sb.Append(", \"parameters\": [");
+            bool isFirstParam = true;
+            foreach (var param in type.DelegateParameters)
+            {
+                if (param.Type.Kind == SwiftTypeKind.CancellationToken) continue;
+                if (!isFirstParam) sb.Append(", ");
+                isFirstParam = false;
+                sb.Append($"{{\"name\": {QuoteJson(param.Name)}, \"type\": {FormatTypeRef(param.Type)}}}");
+            }
+            sb.Append(']');
         }
 
         sb.Append('}');

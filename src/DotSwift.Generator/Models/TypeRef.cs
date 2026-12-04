@@ -11,7 +11,7 @@ internal sealed record TypeRef
     /// <summary>Gets the fully qualified C# type name (including <c>global::</c> where applicable).</summary>
     public string CSharpFullName { get; }
 
-    /// <summary>Gets the exported Swift type name for named types (enums, DTOs, unions, and stateful objects).</summary>
+    /// <summary>Gets the exported Swift type name for named types (enums, DTOs, unions, stateful objects, and callback interfaces).</summary>
     public string SwiftName { get; }
 
     /// <summary>Gets a value indicating whether the underlying .NET type is a value type.</summary>
@@ -35,19 +35,24 @@ internal sealed record TypeRef
     /// <summary>Gets the value type when <see cref="Kind"/> is <see cref="SwiftTypeKind.Dictionary"/>.</summary>
     public TypeRef? ValueType { get; }
 
+    /// <summary>Gets the delegate parameter descriptors when <see cref="Kind"/> is <see cref="SwiftTypeKind.Delegate"/>.</summary>
+    public EquatableArray<ExportedParameter> DelegateParameters { get; }
+
+    /// <summary>Gets the unwrapped delegate return type when <see cref="Kind"/> is <see cref="SwiftTypeKind.Delegate"/>.</summary>
+    public TypeRef? DelegateReturnType { get; }
+
+    /// <summary>Gets a value indicating whether a <see cref="SwiftTypeKind.Delegate"/> returns <c>Task</c>/<c>ValueTask</c>.</summary>
+    public bool DelegateIsAsync { get; }
+
+    /// <summary>Gets a value indicating whether an asynchronous <see cref="SwiftTypeKind.Delegate"/> returns <c>ValueTask</c>/<c>ValueTask&lt;T&gt;</c>.</summary>
+    public bool DelegateIsValueTask { get; }
+
+    /// <summary>Gets a value indicating whether an asynchronous <see cref="SwiftTypeKind.Delegate"/> accepts a <c>CancellationToken</c>.</summary>
+    public bool DelegateHasCancellationToken => DelegateParameters.Any(p => p.Type.Kind == SwiftTypeKind.CancellationToken);
+
     /// <summary>
     /// Initializes a new instance of the <see cref="TypeRef"/> class.
     /// </summary>
-    /// <param name="kind">The DotSwift type category.</param>
-    /// <param name="cSharpFullName">The fully qualified C# type name.</param>
-    /// <param name="swiftName">The exported Swift type name, if applicable.</param>
-    /// <param name="isValueType">Whether the .NET type is a value type.</param>
-    /// <param name="isInterfaceObject">Whether an exported object type is a C# interface / Swift protocol.</param>
-    /// <param name="underlyingKind">The underlying primitive kind for enums.</param>
-    /// <param name="listKind">The C# collection or buffer representation kind.</param>
-    /// <param name="elementType">The element type for optionals, lists, and sets.</param>
-    /// <param name="keyType">The key type for dictionaries.</param>
-    /// <param name="valueType">The value type for dictionaries.</param>
     public TypeRef(
         SwiftTypeKind kind,
         string cSharpFullName,
@@ -58,7 +63,11 @@ internal sealed record TypeRef
         CSharpListKind listKind = CSharpListKind.None,
         TypeRef? elementType = null,
         TypeRef? keyType = null,
-        TypeRef? valueType = null)
+        TypeRef? valueType = null,
+        EquatableArray<ExportedParameter> delegateParameters = default,
+        TypeRef? delegateReturnType = null,
+        bool delegateIsAsync = false,
+        bool delegateIsValueTask = false)
     {
         Kind = kind;
         CSharpFullName = cSharpFullName;
@@ -70,6 +79,10 @@ internal sealed record TypeRef
         ElementType = elementType;
         KeyType = keyType;
         ValueType = valueType;
+        DelegateParameters = delegateParameters;
+        DelegateReturnType = delegateReturnType;
+        DelegateIsAsync = delegateIsAsync;
+        DelegateIsValueTask = delegateIsValueTask;
     }
 
     /// <summary>

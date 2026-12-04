@@ -27,6 +27,7 @@ public sealed class SwiftExportGenerator : IIncrementalGenerator
         public const string ExportTargetTypes = "ExportTargetTypes";
         public const string StaticHolderTypes = "StaticHolderTypes";
         public const string ObjectHolderTypes = "ObjectHolderTypes";
+        public const string ProtocolHolderTypes = "ProtocolHolderTypes";
         public const string UnionHolderTypes = "UnionHolderTypes";
         public const string GenerationResult = "ExtractGenerationResult";
         public const string ExportedModule = "ExportedModule";
@@ -71,6 +72,16 @@ public sealed class SwiftExportGenerator : IIncrementalGenerator
             .Select(static (names, _) => DeduplicateAndSort(names))
             .WithTrackingName(TrackingNames.ObjectHolderTypes);
 
+        var protocolHolderTypes = context.SyntaxProvider
+            .ForAttributeWithMetadataName(
+                WellKnownTypes.SwiftProtocolAttribute,
+                predicate: static (node, _) => node is ClassDeclarationSyntax or InterfaceDeclarationSyntax,
+                transform: static (ctx, _) => GetTargetTypeMetadataName(ctx.TargetSymbol))
+            .Where(static name => name is not null)
+            .Collect()
+            .Select(static (names, _) => DeduplicateAndSort(names))
+            .WithTrackingName(TrackingNames.ProtocolHolderTypes);
+
         var unionHolderTypes = context.SyntaxProvider
             .ForAttributeWithMetadataName(
                 WellKnownTypes.SwiftUnionAttribute,
@@ -85,17 +96,19 @@ public sealed class SwiftExportGenerator : IIncrementalGenerator
             .Combine(exportTargetTypes)
             .Combine(staticHolderTypes)
             .Combine(objectHolderTypes)
+            .Combine(protocolHolderTypes)
             .Combine(unionHolderTypes);
 
         var generationResult = combinedInputs
             .Select(static (source, cancellationToken) =>
             {
-                var ((((compilation, exportTypes), staticHolders), objectHolders), unionHolders) = source;
+                var (((((compilation, exportTypes), staticHolders), objectHolders), protocolHolders), unionHolders) = source;
                 return ExtractGenerationResult(
                     compilation,
                     exportTypes,
                     staticHolders,
                     objectHolders,
+                    protocolHolders,
                     unionHolders,
                     cancellationToken);
             })
@@ -141,6 +154,7 @@ public sealed class SwiftExportGenerator : IIncrementalGenerator
         EquatableArray<string> exportTargetTypeNames,
         EquatableArray<string> staticHolderTypeNames,
         EquatableArray<string> objectHolderTypeNames,
+        EquatableArray<string> callbackHolderTypeNames,
         EquatableArray<string> unionHolderTypeNames,
         CancellationToken cancellationToken)
     {
@@ -153,22 +167,25 @@ public sealed class SwiftExportGenerator : IIncrementalGenerator
         var registry = new TypeRegistry(diagnostics);
         var methods = new List<ExportedMethod>();
         var objects = new List<ExportedObject>();
+        var callbackInterfaces = new List<ExportedCallbackInterface>();
         var usedEntryPoints = new HashSet<string>(StringComparer.Ordinal);
         var processedMethodSymbols = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
         Dictionary<string, INamedTypeSymbol>? assemblyTypeFallback = null;
 
         var objectHolders = ResolveTargetTypes(compilation, objectHolderTypeNames, ref assemblyTypeFallback);
+        var callbackHolders = ResolveTargetTypes(compilation, callbackHolderTypeNames, ref assemblyTypeFallback);
         var unionHolders = ResolveTargetTypes(compilation, unionHolderTypeNames, ref assemblyTypeFallback);
         var staticHolders = ResolveTargetTypes(compilation, staticHolderTypeNames, ref assemblyTypeFallback);
         var exportTargetTypes = ResolveTargetTypes(compilation, exportTargetTypeNames, ref assemblyTypeFallback);
 
-        // Phase 1: Discover stateful objects and polymorphic unions before resolving signatures
+        // Phase 1: Discover stateful objects, reverse callback interfaces, and polymorphic unions before resolving signatures
         var objectSpecs = CollectObjectSpecs(compilation, objectHolders, registry);
+        var callbackSpecs = CollectCallbackInterfaceSpecs(compilation, callbackHolders, registry, diagnostics);
         RegisterUnionSpecs(compilation, unionHolders, registry);
 
         cancellationToken.ThrowIfCancellationRequested();
 
-        // Phase 2: Build object inheritance graph and extract object members in topological order
+        // Phase 2a: Build object inheritance graph and extract object members in topological order
         var specsByFullName = objectSpecs.ToDictionary(spec => spec.CSharpFullName, StringComparer.Ordinal);
         ObjectHierarchyAnalyzer.ResolveHierarchy(objectSpecs, specsByFullName);
         var orderedSpecs = ObjectHierarchyAnalyzer.TopologicalSort(objectSpecs, specsByFullName);
@@ -189,6 +206,32 @@ public sealed class SwiftExportGenerator : IIncrementalGenerator
             objects.Add(exportedObject);
         }
 
+        // Phase 2b: Build reverse callback interface hierarchy and extract members in topological order
+        var callbackSpecsByFullName = callbackSpecs.ToDictionary(spec => spec.CSharpFullName, StringComparer.Ordinal);
+        CallbackInterfaceAnalyzer.ResolveHierarchy(callbackSpecs, callbackSpecsByFullName);
+        var orderedCallbackSpecs = CallbackInterfaceAnalyzer.TopologicalSort(callbackSpecs, callbackSpecsByFullName);
+
+        var extractedCallbacksByFullName = new Dictionary<string, ExportedCallbackInterface>(StringComparer.Ordinal);
+        foreach (var spec in orderedCallbackSpecs)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var exportedCallback = CallbackInterfaceAnalyzer.ExtractCallbackInterface(
+                spec,
+                callbackSpecsByFullName,
+                extractedCallbacksByFullName,
+                registry,
+                diagnostics);
+            if (exportedCallback is not null)
+            {
+                extractedCallbacksByFullName[spec.CSharpFullName] = exportedCallback;
+                callbackInterfaces.Add(exportedCallback);
+            }
+            else
+            {
+                registry.UnregisterCallbackInterfaceStub(spec.CSharpFullName);
+            }
+        }
+
         // Phase 3: Extract [assembly: SwiftStatic(...)] and class-level [SwiftStatic(...)]
         ExtractSwiftStaticExports(
             compilation, staticHolders, symbolPrefix, registry, methods, usedEntryPoints, processedMethodSymbols, diagnostics);
@@ -197,7 +240,7 @@ public sealed class SwiftExportGenerator : IIncrementalGenerator
         ExtractDirectSwiftExports(
             exportTargetTypes, symbolPrefix, registry, methods, usedEntryPoints, processedMethodSymbols, diagnostics);
 
-        if (methods.Count == 0 && objects.Count == 0)
+        if (methods.Count == 0 && objects.Count == 0 && callbackInterfaces.Count == 0)
         {
             return new GenerationResult(module: null, diagnostics.ToEquatableArray());
         }
@@ -207,8 +250,9 @@ public sealed class SwiftExportGenerator : IIncrementalGenerator
         methods = SwiftNaming.NormalizeAsyncMethodNames(methods);
         methods.Sort((a, b) => string.CompareOrdinal(a.EntryPoint, b.EntryPoint));
         objects.Sort((a, b) => string.CompareOrdinal(a.SwiftName, b.SwiftName));
+        callbackInterfaces.Sort((a, b) => string.CompareOrdinal(a.SwiftName, b.SwiftName));
 
-        var (enums, dtos, unions) = DataFlowAnalyzer.ComputeDirectionalTypes(registry, methods, objects);
+        var (enums, dtos, unions) = DataFlowAnalyzer.ComputeDirectionalTypes(registry, methods, objects, callbackInterfaces);
 
         var module = new ExportedModule(
             assemblyName,
@@ -217,6 +261,7 @@ public sealed class SwiftExportGenerator : IIncrementalGenerator
             dtos,
             unions,
             objects.ToEquatableArray(),
+            callbackInterfaces.ToEquatableArray(),
             methods.ToEquatableArray());
 
         return new GenerationResult(module, diagnostics.ToEquatableArray());
@@ -388,6 +433,97 @@ public sealed class SwiftExportGenerator : IIncrementalGenerator
         }
 
         return objectSpecs;
+    }
+
+    /// <summary>
+    /// Discovers all assembly-level and type-level <c>[SwiftProtocol]</c> declarations,
+    /// validates they target closed interfaces without conflicting with <c>[SwiftObject]</c>,
+    /// and pre-registers them in <paramref name="registry"/>.
+    /// </summary>
+    private static List<CallbackInterfaceSpec> CollectCallbackInterfaceSpecs(
+        Compilation compilation,
+        List<INamedTypeSymbol> callbackHolders,
+        TypeRegistry registry,
+        DiagnosticCollector diagnostics)
+    {
+        var specs = new List<CallbackInterfaceSpec>();
+        var seenTypes = new HashSet<string>(StringComparer.Ordinal);
+
+        void CollectAttribute(AttributeData attribute, INamedTypeSymbol? declaringHolder)
+        {
+            if (attribute.AttributeClass?.ToDisplayString() != WellKnownTypes.SwiftProtocolAttribute) return;
+
+            Location? location = attribute.ApplicationSyntaxReference?.GetSyntax().GetLocation()
+                ?? declaringHolder?.Locations.FirstOrDefault();
+
+            INamedTypeSymbol? targetType;
+            if (attribute.ConstructorArguments.Length > 0)
+            {
+                targetType = attribute.ConstructorArguments[0].Value as INamedTypeSymbol;
+            }
+            else
+            {
+                if (declaringHolder is null || declaringHolder.TypeKind != TypeKind.Interface)
+                {
+                    diagnostics.Report(
+                        DiagnosticDescriptors.InvalidSwiftProtocol,
+                        location,
+                        declaringHolder?.ToDisplayString() ?? compilation.AssemblyName ?? "assembly",
+                        "parameterless [SwiftProtocol] can only be applied directly to an interface; specify [SwiftProtocol(typeof(IMyInterface))] otherwise");
+                    return;
+                }
+                targetType = declaringHolder;
+            }
+
+            if (targetType is null) return;
+
+            location ??= targetType.Locations.FirstOrDefault();
+
+            if (targetType.TypeKind != TypeKind.Interface
+                || targetType.IsUnboundGenericType
+                || (targetType.IsGenericType && targetType.TypeArguments.Any(a => a.TypeKind == TypeKind.TypeParameter)))
+            {
+                diagnostics.Report(
+                    DiagnosticDescriptors.InvalidSwiftProtocol,
+                    location,
+                    targetType.ToDisplayString(),
+                    "target type must be a closed interface");
+                return;
+            }
+
+            string fullName = targetType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+            if (!seenTypes.Add(fullName)) return;
+
+            if (registry.IsRegisteredObject(fullName))
+            {
+                diagnostics.Report(
+                    DiagnosticDescriptors.InvalidSwiftProtocol,
+                    location,
+                    targetType.ToDisplayString(),
+                    "interface cannot be decorated with both [SwiftObject] and [SwiftProtocol]");
+                return;
+            }
+
+            string swiftName = SymbolMetadata.GetNamedStringArgument(attribute, "Name")
+                ?? SwiftNaming.DefaultSwiftNameForType(targetType);
+            registry.RegisterCallbackInterfaceStub(fullName, swiftName, location);
+            specs.Add(new CallbackInterfaceSpec(targetType, attribute, fullName, swiftName, location));
+        }
+
+        foreach (var attribute in compilation.Assembly.GetAttributes())
+        {
+            CollectAttribute(attribute, declaringHolder: null);
+        }
+
+        foreach (var holder in callbackHolders)
+        {
+            foreach (var attribute in holder.GetAttributes())
+            {
+                CollectAttribute(attribute, declaringHolder: holder);
+            }
+        }
+
+        return specs;
     }
 
     /// <summary>

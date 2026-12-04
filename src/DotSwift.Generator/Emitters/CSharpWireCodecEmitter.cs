@@ -20,6 +20,7 @@ internal static class CSharpWireCodecEmitter
         StringBuilder sb,
         ExportedModule module,
         Dictionary<string, string> codecIdsByFullName,
+        Dictionary<string, string> callbackProxyNamesByFullName,
         ref int tempId)
     {
         sb.AppendLine("internal static unsafe class __DotSwiftWireCodec");
@@ -27,12 +28,12 @@ internal static class CSharpWireCodecEmitter
 
         foreach (var dto in module.Dtos)
         {
-            EmitDtoCodecs(sb, dto, codecIdsByFullName, ref tempId);
+            EmitDtoCodecs(sb, dto, codecIdsByFullName, callbackProxyNamesByFullName, ref tempId);
         }
 
         foreach (var union in module.Unions)
         {
-            EmitUnionCodecs(sb, union, codecIdsByFullName, ref tempId);
+            EmitUnionCodecs(sb, union, codecIdsByFullName, callbackProxyNamesByFullName, ref tempId);
         }
 
         sb.AppendLine("}");
@@ -44,11 +45,13 @@ internal static class CSharpWireCodecEmitter
     /// <param name="sb">The destination C# source builder.</param>
     /// <param name="dto">The exported DTO descriptor.</param>
     /// <param name="codecIdsByFullName">Map of DTO/union full names to codec identifiers.</param>
+    /// <param name="callbackProxyNamesByFullName">Map of reverse callback interface full names to generated proxy class names.</param>
     /// <param name="tempId">Counter for unique temporary variable names.</param>
     private static void EmitDtoCodecs(
         StringBuilder sb,
         ExportedDto dto,
         Dictionary<string, string> codecIdsByFullName,
+        Dictionary<string, string> callbackProxyNamesByFullName,
         ref int tempId)
     {
         // Writer (.NET -> Swift)
@@ -74,7 +77,7 @@ internal static class CSharpWireCodecEmitter
             {
                 string variableName = $"__m_{i}";
                 memberVariables[i] = variableName;
-                EmitReadValue(sb, dto.Members[i].Type, variableName, "r", "        ", codecIdsByFullName, ref tempId);
+                EmitReadValue(sb, dto.Members[i].Type, variableName, "r", "        ", codecIdsByFullName, callbackProxyNamesByFullName, ref tempId);
             }
 
             var constructorIndices = new HashSet<int>(dto.ConstructorMemberIndices);
@@ -120,6 +123,7 @@ internal static class CSharpWireCodecEmitter
         StringBuilder sb,
         ExportedUnion union,
         Dictionary<string, string> codecIdsByFullName,
+        Dictionary<string, string> callbackProxyNamesByFullName,
         ref int tempId)
     {
         // Union Writer (.NET -> Swift): check most-derived variants first
@@ -159,7 +163,7 @@ internal static class CSharpWireCodecEmitter
                 if (variant.PayloadType is not null)
                 {
                     string variantVar = $"__u_{variant.Tag}";
-                    EmitReadValue(sb, variant.PayloadType, variantVar, "r", "                ", codecIdsByFullName, ref tempId);
+                    EmitReadValue(sb, variant.PayloadType, variantVar, "r", "                ", codecIdsByFullName, callbackProxyNamesByFullName, ref tempId);
                     sb.AppendLine($"                return {variantVar};");
                 }
                 else
@@ -392,6 +396,7 @@ internal static class CSharpWireCodecEmitter
         string readerName,
         string indent,
         Dictionary<string, string> codecIdsByFullName,
+        Dictionary<string, string> callbackProxyNamesByFullName,
         ref int tempId)
     {
         switch (type.Kind)
@@ -468,6 +473,28 @@ internal static class CSharpWireCodecEmitter
             case SwiftTypeKind.Object:
                 sb.AppendLine($"{indent}{type.CSharpFullName} {targetVariable} = ({type.CSharpFullName})global::DotSwift.Runtime.DotSwiftObjectHandle.GetTarget((nint){readerName}.ReadInt64(), \"{type.CSharpFullName}\");");
                 break;
+            case SwiftTypeKind.Delegate:
+            {
+                string readCall = type.DelegateIsAsync
+                    ? $"global::DotSwift.Runtime.DotSwiftCallbackRuntime.ReadAsyncCallback(ref {readerName})"
+                    : $"global::DotSwift.Runtime.DotSwiftCallbackRuntime.ReadSyncCallback(ref {readerName})";
+                CSharpCallbackEmitter.EmitWrapDelegate(
+                    sb,
+                    type,
+                    readCall,
+                    targetVariable,
+                    indent,
+                    codecIdsByFullName,
+                    callbackProxyNamesByFullName,
+                    ref tempId);
+                break;
+            }
+            case SwiftTypeKind.CallbackInterface:
+            {
+                string proxyName = callbackProxyNamesByFullName[type.CSharpFullName];
+                sb.AppendLine($"{indent}{type.CSharpFullName} {targetVariable} = new {proxyName}(global::DotSwift.Runtime.DotSwiftCallbackRuntime.ReadCallbackInterface(ref {readerName}));");
+                break;
+            }
             case SwiftTypeKind.Optional:
             {
                 var innerType = type.ElementType!;
@@ -477,7 +504,7 @@ internal static class CSharpWireCodecEmitter
                 sb.AppendLine($"{indent}byte {tagVar} = {readerName}.ReadUInt8();");
                 sb.AppendLine($"{indent}if ({tagVar} != 0)");
                 sb.AppendLine($"{indent}{{");
-                EmitReadValue(sb, innerType, innerVar, readerName, indent + "    ", codecIdsByFullName, ref tempId);
+                EmitReadValue(sb, innerType, innerVar, readerName, indent + "    ", codecIdsByFullName, callbackProxyNamesByFullName, ref tempId);
                 sb.AppendLine($"{indent}    {targetVariable} = {innerVar};");
                 sb.AppendLine($"{indent}}}");
                 break;
@@ -502,7 +529,7 @@ internal static class CSharpWireCodecEmitter
                     : $"{indent}var {targetVariable} = new List<{elementCsType}>({countVar});");
                 sb.AppendLine($"{indent}for (int {indexVar} = 0; {indexVar} < {countVar}; {indexVar}++)");
                 sb.AppendLine($"{indent}{{");
-                EmitReadValue(sb, elementType, elementVar, readerName, indent + "    ", codecIdsByFullName, ref tempId);
+                EmitReadValue(sb, elementType, elementVar, readerName, indent + "    ", codecIdsByFullName, callbackProxyNamesByFullName, ref tempId);
                 sb.AppendLine(type.ListKind == CSharpListKind.Array
                     ? $"{indent}    {targetVariable}[{indexVar}] = {elementVar};"
                     : $"{indent}    {targetVariable}.Add({elementVar});");
@@ -520,7 +547,7 @@ internal static class CSharpWireCodecEmitter
                 sb.AppendLine($"{indent}var {targetVariable} = new HashSet<{elementCsType}>({countVar});");
                 sb.AppendLine($"{indent}for (int {indexVar} = 0; {indexVar} < {countVar}; {indexVar}++)");
                 sb.AppendLine($"{indent}{{");
-                EmitReadValue(sb, elementType, elementVar, readerName, indent + "    ", codecIdsByFullName, ref tempId);
+                EmitReadValue(sb, elementType, elementVar, readerName, indent + "    ", codecIdsByFullName, callbackProxyNamesByFullName, ref tempId);
                 sb.AppendLine($"{indent}    {targetVariable}.Add({elementVar});");
                 sb.AppendLine($"{indent}}}");
                 break;
@@ -538,8 +565,8 @@ internal static class CSharpWireCodecEmitter
                 sb.AppendLine($"{indent}var {targetVariable} = new Dictionary<{CSharpTypeFormatter.FormatManagedType(keyType)}, {CSharpTypeFormatter.FormatManagedType(valueType)}>({countVar});");
                 sb.AppendLine($"{indent}for (int {indexVar} = 0; {indexVar} < {countVar}; {indexVar}++)");
                 sb.AppendLine($"{indent}{{");
-                EmitReadValue(sb, keyType, keyVar, readerName, indent + "    ", codecIdsByFullName, ref tempId);
-                EmitReadValue(sb, valueType, valueVar, readerName, indent + "    ", codecIdsByFullName, ref tempId);
+                EmitReadValue(sb, keyType, keyVar, readerName, indent + "    ", codecIdsByFullName, callbackProxyNamesByFullName, ref tempId);
+                EmitReadValue(sb, valueType, valueVar, readerName, indent + "    ", codecIdsByFullName, callbackProxyNamesByFullName, ref tempId);
                 sb.AppendLine($"{indent}    {targetVariable}[{keyVar}] = {valueVar};");
                 sb.AppendLine($"{indent}}}");
                 break;

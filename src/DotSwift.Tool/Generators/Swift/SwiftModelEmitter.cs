@@ -72,6 +72,7 @@ internal static class SwiftModelEmitter
         StringBuilder sb,
         ExportedDtoManifest dto,
         bool containsObject,
+        bool containsCallback,
         SwiftTypeCatalog catalog,
         ref int tempId)
     {
@@ -79,7 +80,7 @@ internal static class SwiftModelEmitter
         var (conformances, aliasIdMember) = ResolveValueTypeConformances(
             dto.Name,
             dto.Fields.Select(f => (f.Name, f.Type)),
-            containsObject);
+            containsObject || containsCallback);
 
         // Output-only DTOs (.NET -> Swift) use immutable `let` fields;
         // Input-only and Bidirectional DTOs use `var` so Swift callers can construct/mutate payloads.
@@ -107,7 +108,8 @@ internal static class SwiftModelEmitter
             var field = dto.Fields[i];
             string comma = i + 1 < dto.Fields.Count ? "," : string.Empty;
             string defaultClause = field.Type.Kind == "Optional" ? " = nil" : string.Empty;
-            sb.AppendLine($"        {SwiftFormatting.EscapeIdentifier(field.Name)}: {SwiftFormatting.ToSwiftType(field.Type)}{defaultClause}{comma}");
+            string escapingPrefix = field.Type.Kind == "Delegate" ? "@escaping " : string.Empty;
+            sb.AppendLine($"        {SwiftFormatting.EscapeIdentifier(field.Name)}: {escapingPrefix}{SwiftFormatting.ToSwiftType(field.Type)}{defaultClause}{comma}");
         }
         sb.AppendLine("    ) {");
         foreach (var field in dto.Fields)
@@ -170,6 +172,7 @@ internal static class SwiftModelEmitter
         StringBuilder sb,
         ExportedUnionManifest union,
         bool containsObject,
+        bool containsCallback,
         bool isIndirect,
         SwiftTypeCatalog catalog,
         ref int tempId)
@@ -178,7 +181,7 @@ internal static class SwiftModelEmitter
         var (conformances, aliasIdMember) = ResolveValueTypeConformances(
             union.Name,
             union.SharedProperties.Select(p => (p.Name, p.Type)),
-            containsObject);
+            containsObject || containsCallback);
         string indirectKeyword = isIndirect ? "indirect " : string.Empty;
 
         SwiftFormatting.EmitDocComment(sb, union.Doc, string.Empty);

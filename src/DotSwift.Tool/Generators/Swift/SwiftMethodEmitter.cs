@@ -105,11 +105,49 @@ internal static class SwiftMethodEmitter
     /// Callback receiving <c>(openClosureCount, currentIndentLevel)</c> and returning the prefix placed before each closure expression.
     /// </param>
     /// <returns>The total number of opened closures that must later be closed via <see cref="CloseParameterClosures"/>.</returns>
+    public static Dictionary<int, string> EmitBoxCallbackParameters(
+        StringBuilder sb,
+        ExportManifest manifest,
+        IReadOnlyList<ExportedParameterManifest> parameters,
+        string indent,
+        SwiftTypeCatalog catalog,
+        ref int tempId)
+    {
+        var callbackVars = new Dictionary<int, string>();
+        for (int i = 0; i < parameters.Count; i++)
+        {
+            var parameter = parameters[i];
+            if (parameter.Type.Kind == "Delegate")
+            {
+                string cbVar = $"__cb_{i}";
+                callbackVars[i] = cbVar;
+                SwiftCallbackEmitter.EmitBoxDelegateStatements(
+                    sb,
+                    manifest,
+                    parameter.Type,
+                    SwiftFormatting.EscapeIdentifier(parameter.Name),
+                    cbVar,
+                    indent,
+                    catalog,
+                    ref tempId);
+            }
+            else if (parameter.Type.Kind == "CallbackInterface")
+            {
+                string cbVar = $"__cb_{i}";
+                callbackVars[i] = cbVar;
+                string helperName = SwiftFormatting.SanitizeHelperName(parameter.Type.Name!);
+                sb.AppendLine($"{indent}let {cbVar} = _dotSwiftBox_{helperName}({SwiftFormatting.EscapeIdentifier(parameter.Name)})");
+            }
+        }
+        return callbackVars;
+    }
+
     public static int OpenParameterClosures(
         StringBuilder sb,
         IReadOnlyList<ExportedParameterManifest> parameters,
         Dictionary<int, string> wireWriterVars,
         Dictionary<int, string>? borrowedObjectHandleVars,
+        Dictionary<int, string>? boxedCallbackVars,
         List<string> callArgs,
         ref int indentLevel,
         Func<int, int, string> formatClosurePrefix)
@@ -151,6 +189,10 @@ internal static class SwiftMethodEmitter
                 callArgs.Add(borrowedObjectHandleVars is not null
                     ? borrowedObjectHandleVars[i]
                     : SwiftFormatting.FormatBorrowHandleExpression(parameter.Type, SwiftFormatting.EscapeIdentifier(parameter.Name)));
+            }
+            else if (parameter.Type.Kind is "Delegate" or "CallbackInterface")
+            {
+                callArgs.Add(boxedCallbackVars![i]);
             }
             else
             {
@@ -344,6 +386,7 @@ internal static class SwiftMethodEmitter
 
         var borrowedObjects = EmitBorrowObjectParameters(sb, method.Parameters, baseIndent);
         var wireWriterVars = EmitWireWriters(sb, method.Parameters, baseIndent, wrapThrowingWritesWithFatalError: false, catalog, ref tempId);
+        var boxedCallbacks = EmitBoxCallbackParameters(sb, manifest, method.Parameters, baseIndent, catalog, ref tempId);
 
         var keepAliveItems = new List<string>();
         if (isInstance) keepAliveItems.Add("self");
@@ -385,6 +428,7 @@ internal static class SwiftMethodEmitter
             method.Parameters,
             wireWriterVars,
             borrowedObjects,
+            boxedCallbacks,
             callArgs,
             ref indentLevel,
             (_, level) => new string(' ', level * 4));
@@ -489,6 +533,8 @@ internal static class SwiftMethodEmitter
         sb.AppendLine($"{bodyIndent}    box.complete(status: status, data: buf.data, length: buf.length)");
         sb.AppendLine($"{bodyIndent}}}");
 
+        var boxedCallbacks = EmitBoxCallbackParameters(sb, manifest, method.Parameters, bodyIndent, catalog, ref tempId);
+
         int indentLevel = baseIndentLevel + 1;
         var callArgs = new List<string>();
         if (isInstance) callArgs.Add("__selfHandle");
@@ -498,6 +544,7 @@ internal static class SwiftMethodEmitter
             method.Parameters,
             wireWriterVars,
             borrowedObjects,
+            boxedCallbacks,
             callArgs,
             ref indentLevel,
             (_, level) => new string(' ', level * 4));
@@ -558,6 +605,7 @@ internal static class SwiftMethodEmitter
         }
 
         var wireWriterVars = EmitWireWriters(sb, method.Parameters, "        ", wrapThrowingWritesWithFatalError: noThrow, catalog, ref tempId);
+        var boxedCallbacks = EmitBoxCallbackParameters(sb, manifest, method.Parameters, "        ", catalog, ref tempId);
         sb.AppendLine($"        var __err = {bufferType}(data: nil, length: 0)");
 
         int indentLevel = 2;
@@ -572,6 +620,7 @@ internal static class SwiftMethodEmitter
             method.Parameters,
             wireWriterVars,
             borrowedObjectHandleVars: null,
+            boxedCallbackVars: boxedCallbacks,
             callArgs,
             ref indentLevel,
             (_, level) => $"{new string(' ', level * 4)}{closurePrefixKeyword}");

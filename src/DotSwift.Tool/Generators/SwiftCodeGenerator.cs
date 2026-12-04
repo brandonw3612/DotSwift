@@ -42,6 +42,11 @@ public static class SwiftCodeGenerator
             files["Runtime/DotSwiftAsync.swift"] = SwiftWireRuntimeGenerator.GenerateAsyncRuntime();
         }
 
+        if (manifest.HasAnyCallbacks)
+        {
+            files["Runtime/DotSwiftCallback.swift"] = SwiftWireRuntimeGenerator.GenerateCallbackRuntime(cModuleName, manifest);
+        }
+
         var catalog = new SwiftTypeCatalog(manifest);
 
         // 1. Exported Enums under Models/
@@ -57,8 +62,9 @@ public static class SwiftCodeGenerator
         {
             int tempId = 0;
             bool containsObject = catalog.DtoContainsObject(dto);
-            var sb = CreateFileBuilder(cModuleName: null);
-            SwiftModelEmitter.EmitDto(sb, dto, containsObject, catalog, ref tempId);
+            bool containsCallback = catalog.DtoContainsCallback(dto);
+            var sb = CreateFileBuilder(containsCallback ? cModuleName : null);
+            SwiftModelEmitter.EmitDto(sb, dto, containsObject, containsCallback, catalog, ref tempId);
             files[$"Models/{SwiftFormatting.SanitizeFileName(dto.Name)}.swift"] = sb.ToString();
         }
 
@@ -67,10 +73,20 @@ public static class SwiftCodeGenerator
         {
             int tempId = 0;
             bool containsObject = catalog.UnionContainsObject(union);
+            bool containsCallback = catalog.UnionContainsCallback(union);
             bool isIndirect = catalog.IsUnionDirectlyRecursive(union);
-            var sb = CreateFileBuilder(cModuleName: null);
-            SwiftModelEmitter.EmitUnion(sb, union, containsObject, isIndirect, catalog, ref tempId);
+            var sb = CreateFileBuilder(containsCallback ? cModuleName : null);
+            SwiftModelEmitter.EmitUnion(sb, union, containsObject, containsCallback, isIndirect, catalog, ref tempId);
             files[$"Models/{SwiftFormatting.SanitizeFileName(union.Name)}.swift"] = sb.ToString();
+        }
+
+        // 3b. Exported [SwiftProtocol] Reverse Interfaces under Callbacks/
+        foreach (var callbackInterface in manifest.CallbackInterfaces)
+        {
+            int tempId = 0;
+            var sb = CreateFileBuilder(cModuleName);
+            SwiftCallbackEmitter.EmitCallbackInterface(sb, manifest, callbackInterface, catalog, ref tempId);
+            files[$"Callbacks/{SwiftFormatting.SanitizeFileName(callbackInterface.Name)}.swift"] = sb.ToString();
         }
 
         // 4. Exported Stateful Objects & Protocols under Objects/

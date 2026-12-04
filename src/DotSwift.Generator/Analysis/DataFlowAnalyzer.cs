@@ -28,7 +28,8 @@ internal static class DataFlowAnalyzer
     ) ComputeDirectionalTypes(
         TypeRegistry registry,
         IReadOnlyList<ExportedMethod> methods,
-        IReadOnlyList<ExportedObject> objects
+        IReadOnlyList<ExportedObject> objects,
+        IReadOnlyList<ExportedCallbackInterface> callbackInterfaces
     )
     {
         var dtoByFullName = registry.Dtos.ToDictionary(
@@ -89,6 +90,49 @@ internal static class DataFlowAnalyzer
             foreach (var method in exportedObject.StaticMethods)
             {
                 PropagateMethod(method);
+            }
+        }
+
+        // Reverse callback interfaces have inverted data flow relative to .NET -> Swift objects:
+        // method parameters & property setters flow C# -> Swift (ToSwift);
+        // method return values & property getters flow Swift -> C# (FromSwift).
+        foreach (var callbackInterface in callbackInterfaces)
+        {
+            foreach (var property in callbackInterface.Properties)
+            {
+                if (property.GetterMethodId.HasValue)
+                {
+                    PropagateDirection(
+                        property.Type, DataFlowDirection.FromSwift,
+                        dtoByFullName, unionByFullName,
+                        dtoDirections, unionDirections, enumDirections
+                    );
+                }
+                if (property.SetterMethodId.HasValue)
+                {
+                    PropagateDirection(
+                        property.Type, DataFlowDirection.ToSwift,
+                        dtoByFullName, unionByFullName,
+                        dtoDirections, unionDirections, enumDirections
+                    );
+                }
+            }
+
+            foreach (var method in callbackInterface.Methods)
+            {
+                PropagateDirection(
+                    method.ReturnType, DataFlowDirection.FromSwift,
+                    dtoByFullName, unionByFullName,
+                    dtoDirections, unionDirections, enumDirections
+                );
+                foreach (var parameter in method.Parameters)
+                {
+                    PropagateDirection(
+                        parameter.Type, DataFlowDirection.ToSwift,
+                        dtoByFullName, unionByFullName,
+                        dtoDirections, unionDirections, enumDirections
+                    );
+                }
             }
         }
 
@@ -190,6 +234,26 @@ internal static class DataFlowAnalyzer
                 {
                     PropagateDirection(
                         type.ValueType, direction,
+                        dtoByFullName, unionByFullName,
+                        dtoDirections, unionDirections, enumDirections
+                    );
+                }
+                break;
+
+            case SwiftTypeKind.Delegate:
+                // Delegate parameters flow .NET -> Swift (ToSwift); delegate return flows Swift -> .NET (FromSwift).
+                foreach (var parameter in type.DelegateParameters)
+                {
+                    PropagateDirection(
+                        parameter.Type, DataFlowDirection.ToSwift,
+                        dtoByFullName, unionByFullName,
+                        dtoDirections, unionDirections, enumDirections
+                    );
+                }
+                if (type.DelegateReturnType is not null)
+                {
+                    PropagateDirection(
+                        type.DelegateReturnType, DataFlowDirection.FromSwift,
                         dtoByFullName, unionByFullName,
                         dtoDirections, unionDirections, enumDirections
                     );

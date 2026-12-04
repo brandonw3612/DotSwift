@@ -90,5 +90,11 @@ internal enum SwiftTypeKind
     Union,
 
     /// <summary>Stateful .NET reference type or interface backed by a <c>GCHandle</c>.</summary>
-    Object
+    Object,
+
+    /// <summary>Swift closure bridged to a .NET delegate (<c>Action</c>, <c>Func</c>, or custom <c>delegate</c>).</summary>
+    Delegate,
+
+    /// <summary>Swift type implementing a <c>[SwiftProtocol]</c> .NET interface passed back into .NET.</summary>
+    CallbackInterface
 }

@@ -14,6 +14,7 @@ public sealed class IncrementalCachingTests
         "ExportTargetTypes",
         "StaticHolderTypes",
         "ObjectHolderTypes",
+        "ProtocolHolderTypes",
         "UnionHolderTypes",
         "ExtractGenerationResult",
         "ExportedModule",
@@ -29,9 +30,16 @@ public sealed class IncrementalCachingTests
 
         [assembly: SwiftStatic(typeof(CacheDemo.CatalogService))]
         [assembly: SwiftObject(typeof(CacheDemo.CounterSession))]
+        [assembly: SwiftProtocol(typeof(CacheDemo.IProgressSink))]
         [assembly: SwiftUnion(typeof(CacheDemo.AppEvent), typeof(CacheDemo.StartedEvent), typeof(CacheDemo.StoppedEvent))]
 
         namespace CacheDemo;
+
+        public interface IProgressSink
+        {
+            void OnStep(int step);
+            Task<bool> ConfirmAsync(string label, CancellationToken ct = default);
+        }
 
         public enum StatusKind { Ready = 0, Busy = 1 }
 
@@ -59,6 +67,7 @@ public sealed class IncrementalCachingTests
         public static class DirectApi
         {
             public static string Echo(string input) => input;
+            public static void RunWithCallback(Action<int> onStep, IProgressSink sink) { onStep(1); sink.OnStep(1); }
         }
         """;
 

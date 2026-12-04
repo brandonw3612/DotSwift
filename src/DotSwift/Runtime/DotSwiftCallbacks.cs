@@ -1,0 +1,597 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using DotSwift.Wire;
+
+namespace DotSwift.Runtime;
+
+/// <summary>
+/// Blittable C ABI descriptor representing a synchronous Swift closure passed to .NET.
+/// </summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct DotSwiftSyncCallback
+{
+    /// <summary>Opaque pointer to the retained Swift callback box (<c>Unmanaged.passRetained</c>).</summary>
+    public nint Context;
+
+    /// <summary>Pointer to the Swift <c>@convention(c)</c> synchronous invocation trampoline.</summary>
+    public nint Invoke;
+
+    /// <summary>Pointer to the Swift <c>@convention(c)</c> release trampoline that decrements the box retain count.</summary>
+    public nint Release;
+}
+
+/// <summary>
+/// Blittable C ABI descriptor representing an asynchronous Swift closure passed to .NET.
+/// </summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct DotSwiftAsyncCallback
+{
+    /// <summary>Opaque pointer to the retained Swift callback box (<c>Unmanaged.passRetained</c>).</summary>
+    public nint Context;
+
+    /// <summary>Pointer to the Swift <c>@convention(c)</c> asynchronous invocation trampoline returning a task box handle.</summary>
+    public nint Invoke;
+
+    /// <summary>Pointer to the Swift <c>@convention(c)</c> function cancelling an active Swift <c>Task</c> box.</summary>
+    public nint CancelTask;
+
+    /// <summary>Pointer to the Swift <c>@convention(c)</c> function releasing an active Swift <c>Task</c> box.</summary>
+    public nint ReleaseTask;
+
+    /// <summary>Pointer to the Swift <c>@convention(c)</c> release trampoline that decrements the callback box retain count.</summary>
+    public nint Release;
+}
+
+/// <summary>
+/// Blittable C ABI descriptor representing a Swift object implementing a <c>[SwiftProtocol]</c> reverse interface.
+/// </summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct DotSwiftCallbackInterface
+{
+    /// <summary>Opaque pointer to the retained Swift protocol box (<c>Unmanaged.passRetained</c>).</summary>
+    public nint Context;
+
+    /// <summary>Pointer to the Swift <c>@convention(c)</c> synchronous method-id dispatch trampoline, or zero if none.</summary>
+    public nint InvokeSync;
+
+    /// <summary>Pointer to the Swift <c>@convention(c)</c> asynchronous method-id dispatch trampoline, or zero if none.</summary>
+    public nint InvokeAsync;
+
+    /// <summary>Pointer to the Swift <c>@convention(c)</c> function cancelling an active Swift <c>Task</c> box.</summary>
+    public nint CancelTask;
+
+    /// <summary>Pointer to the Swift <c>@convention(c)</c> function releasing an active Swift <c>Task</c> box.</summary>
+    public nint ReleaseTask;
+
+    /// <summary>Pointer to the Swift <c>@convention(c)</c> release trampoline that decrements the protocol box retain count.</summary>
+    public nint Release;
+}
+
+/// <summary>
+/// Thread-safe managed lifetime owner for a retained Swift callback or reverse-interface context pointer.
+/// Guarantees the Swift <c>Unmanaged</c> box is released at most once upon disposal or garbage collection.
+/// </summary>
+public sealed unsafe class DotSwiftCallbackHandle : IDisposable
+{
+    private nint _context;
+    private readonly nint _releasePtr;
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="DotSwiftCallbackHandle"/> class owning <paramref name="context"/>.
+    /// </summary>
+    /// <param name="context">The retained opaque pointer to the Swift box.</param>
+    /// <param name="releasePtr">The <c>@convention(c)</c> release trampoline pointer.</param>
+    public DotSwiftCallbackHandle(nint context, nint releasePtr)
+    {
+        _context = context;
+        _releasePtr = releasePtr;
+    }
+
+    /// <summary>
+    /// Gets the live Swift context pointer, or <c>0</c> if this handle has already been released.
+    /// Callers must call <see cref="GC.KeepAlive(object?)"/> after any unmanaged invocation using this pointer.
+    /// </summary>
+    public nint Context => Volatile.Read(ref _context);
+
+    /// <summary>
+    /// Explicitly releases the underlying Swift callback box. Safe to call multiple times concurrently.
+    /// </summary>
+    public void Dispose()
+    {
+        ReleaseCore();
+        GC.SuppressFinalize(this);
+    }
+
+    /// <summary>
+    /// Releases the underlying Swift callback box if not already disposed when collected by the GC.
+    /// </summary>
+    ~DotSwiftCallbackHandle()
+    {
+        ReleaseCore();
+    }
+
+    private void ReleaseCore()
+    {
+        nint ctx = Interlocked.Exchange(ref _context, 0);
+        if (ctx != 0 && _releasePtr != 0)
+        {
+            ((delegate* unmanaged[Cdecl]<nint, void>)_releasePtr)(ctx);
+        }
+    }
+}
+
+/// <summary>
+/// Internal interface implemented by typed async callback state machines so a single
+/// <c>[UnmanagedCallersOnly]</c> completion trampoline can dispatch results without reflection.
+/// </summary>
+internal interface IDotSwiftAsyncCallbackState
+{
+    void Complete(byte status, DotSwiftBuffer payload);
+}
+
+/// <summary>
+/// Thread-safe, race-free state machine bridging a single Swift <c>async</c> callback invocation
+/// to a .NET <see cref="Task{TResult}"/> with cooperative <see cref="CancellationToken"/> propagation.
+/// </summary>
+/// <typeparam name="T">The decoded .NET result type.</typeparam>
+internal sealed unsafe class DotSwiftAsyncCallbackState<T> : IDotSwiftAsyncCallbackState
+{
+    private readonly TaskCompletionSource<T> _tcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly LockGate _gate = new();
+    private readonly nint _cancelTaskPtr;
+    private readonly nint _releaseTaskPtr;
+    private readonly Func<DotSwiftBuffer, T>? _decodeResult;
+
+    private nint _taskHandle;
+    private CancellationTokenRegistration _ctr;
+    private bool _attached;
+    private bool _completed;
+
+    public DotSwiftAsyncCallbackState(nint cancelTaskPtr, nint releaseTaskPtr, Func<DotSwiftBuffer, T>? decodeResult)
+    {
+        _cancelTaskPtr = cancelTaskPtr;
+        _releaseTaskPtr = releaseTaskPtr;
+        _decodeResult = decodeResult;
+    }
+
+    public Task<T> Task => _tcs.Task;
+
+    /// <summary>
+    /// Attaches the Swift task box pointer returned by <c>invoke_async</c> and wires cooperative cancellation.
+    /// Handles the case where Swift completes on another thread before <c>invoke_async</c> returns.
+    /// </summary>
+    public void AttachTask(nint taskHandle, CancellationToken cancellationToken)
+    {
+        if (taskHandle == 0)
+        {
+            lock (_gate)
+            {
+                _attached = true;
+            }
+            return;
+        }
+
+        if (!cancellationToken.CanBeCanceled || _cancelTaskPtr == 0)
+        {
+            bool releaseImmediately;
+            lock (_gate)
+            {
+                _attached = true;
+                releaseImmediately = _completed;
+                if (!releaseImmediately)
+                {
+                    _taskHandle = taskHandle;
+                }
+            }
+
+            if (releaseImmediately)
+            {
+                ReleaseTask(taskHandle);
+            }
+            return;
+        }
+
+        bool alreadyCompletedBeforeRegister;
+        lock (_gate)
+        {
+            alreadyCompletedBeforeRegister = _completed;
+            if (!alreadyCompletedBeforeRegister)
+            {
+                _taskHandle = taskHandle;
+            }
+            else
+            {
+                _attached = true;
+            }
+        }
+
+        if (alreadyCompletedBeforeRegister)
+        {
+            ReleaseTask(taskHandle);
+            return;
+        }
+
+        var reg = cancellationToken.Register(static state => ((DotSwiftAsyncCallbackState<T>)state!).TriggerCancel(), this);
+
+        nint handleToRelease = 0;
+        bool completedDuringRegister;
+        lock (_gate)
+        {
+            _attached = true;
+            completedDuringRegister = _completed;
+            if (completedDuringRegister)
+            {
+                handleToRelease = _taskHandle;
+                _taskHandle = 0;
+            }
+            else
+            {
+                _ctr = reg;
+            }
+        }
+
+        if (completedDuringRegister)
+        {
+            reg.Dispose();
+            ReleaseTask(handleToRelease);
+        }
+    }
+
+    private void TriggerCancel()
+    {
+        nint handle;
+        lock (_gate)
+        {
+            if (_completed) return;
+            handle = _taskHandle;
+        }
+
+        if (handle != 0 && _cancelTaskPtr != 0)
+        {
+            ((delegate* unmanaged[Cdecl]<nint, void>)_cancelTaskPtr)(handle);
+        }
+    }
+
+    public void Complete(byte status, DotSwiftBuffer payload)
+    {
+        CancellationTokenRegistration ctrToDispose = default;
+        nint handleToRelease = 0;
+        bool shouldCleanup;
+
+        lock (_gate)
+        {
+            _completed = true;
+            shouldCleanup = _attached;
+            if (shouldCleanup)
+            {
+                ctrToDispose = _ctr;
+                _ctr = default;
+                handleToRelease = _taskHandle;
+                _taskHandle = 0;
+            }
+        }
+
+        if (shouldCleanup)
+        {
+            // Dispose waits until any in-flight TriggerCancel invocation completes,
+            // guaranteeing ReleaseTask cannot race with TriggerCancel.
+            ctrToDispose.Dispose();
+            ReleaseTask(handleToRelease);
+        }
+
+        if (status == 2)
+        {
+            DotSwiftBuffer.Free(payload);
+            _tcs.TrySetCanceled();
+            return;
+        }
+
+        if (status != 0)
+        {
+            var ex = DotSwiftCallbackRuntime.DecodeSwiftError(status, payload);
+            _tcs.TrySetException(ex);
+            return;
+        }
+
+        try
+        {
+            T result = _decodeResult is not null ? _decodeResult(payload) : default!;
+            _tcs.TrySetResult(result);
+        }
+        catch (Exception ex)
+        {
+            _tcs.TrySetException(ex);
+        }
+        finally
+        {
+            DotSwiftBuffer.Free(payload);
+        }
+    }
+
+    private void ReleaseTask(nint taskHandle)
+    {
+        if (taskHandle != 0 && _releaseTaskPtr != 0)
+        {
+            ((delegate* unmanaged[Cdecl]<nint, void>)_releaseTaskPtr)(taskHandle);
+        }
+    }
+
+    private sealed class LockGate;
+}
+
+/// <summary>
+/// NativeAOT C ABI runtime helpers for invoking Swift synchronous callbacks, asynchronous callbacks,
+/// and reverse-interface (<c>[SwiftProtocol]</c>) methods from .NET.
+/// </summary>
+public static unsafe class DotSwiftCallbackRuntime
+{
+    /// <summary>
+    /// Allocates an unmanaged byte buffer of <paramref name="length"/> bytes on the .NET native heap
+    /// so Swift callbacks can copy serialized return values or errors for .NET to read and free.
+    /// </summary>
+    /// <param name="length">The number of bytes to allocate.</param>
+    /// <returns>An owned <see cref="DotSwiftBuffer"/>, or an empty buffer if <paramref name="length"/> is non-positive.</returns>
+    public static DotSwiftBuffer AllocBuffer(int length)
+    {
+        if (length <= 0) return default;
+        return new DotSwiftBuffer((byte*)NativeMemory.Alloc((nuint)length), length);
+    }
+
+    /// <summary>
+    /// Decodes a Swift callback error status and payload into a .NET <see cref="Exception"/>
+    /// (<see cref="OperationCanceledException"/> for status <c>2</c>, or <see cref="DotSwiftException"/> otherwise),
+    /// always releasing <paramref name="errorBuffer"/>.
+    /// </summary>
+    /// <param name="status">The non-zero callback status byte (<c>1</c> = error, <c>2</c> = cancelled).</param>
+    /// <param name="errorBuffer">The native error payload buffer allocated via <see cref="AllocBuffer"/>.</param>
+    /// <returns>The decoded managed <see cref="Exception"/>.</returns>
+    public static Exception DecodeSwiftError(byte status, DotSwiftBuffer errorBuffer)
+    {
+        try
+        {
+            if (status == 2)
+            {
+                return new OperationCanceledException("Swift callback was cancelled.");
+            }
+
+            if (errorBuffer.Data is null || errorBuffer.Length <= 0)
+            {
+                return new DotSwiftException("Swift.Error", "Unknown Swift callback error.");
+            }
+
+            var reader = new DotSwiftWireReader(errorBuffer.Data, errorBuffer.Length);
+            string typeName = reader.ReadString();
+            string message = reader.ReadString();
+            string stackTrace = reader.ReadString();
+            return new DotSwiftException(typeName, message, stackTrace);
+        }
+        finally
+        {
+            DotSwiftBuffer.Free(errorBuffer);
+        }
+    }
+
+    /// <summary>
+    /// Invokes a synchronous Swift closure trampoline, throwing <see cref="DotSwiftException"/>
+    /// or <see cref="OperationCanceledException"/> if the Swift closure throws.
+    /// </summary>
+    public static void InvokeSync(
+        DotSwiftCallbackHandle handle,
+        nint invokePtr,
+        byte* argsData,
+        int argsLen,
+        out DotSwiftBuffer resultBuffer)
+    {
+        nint ctx = handle.Context;
+        if (ctx == 0) throw new ObjectDisposedException("SwiftCallback");
+
+        DotSwiftBuffer result = default;
+        DotSwiftBuffer error = default;
+        byte status = 0;
+
+        ((delegate* unmanaged[Cdecl]<nint, byte*, int, DotSwiftBuffer*, byte*, DotSwiftBuffer*, void>)invokePtr)(
+            ctx, argsData, argsLen, &result, &status, &error);
+        GC.KeepAlive(handle);
+
+        if (status != 0)
+        {
+            DotSwiftBuffer.Free(result);
+            throw DecodeSwiftError(status, error);
+        }
+
+        DotSwiftBuffer.Free(error);
+        resultBuffer = result;
+    }
+
+    /// <summary>
+    /// Invokes a synchronous method or property operation on a Swift reverse-interface implementation.
+    /// </summary>
+    public static void InvokeInterfaceSync(
+        DotSwiftCallbackHandle handle,
+        nint invokeSyncPtr,
+        int methodId,
+        byte* argsData,
+        int argsLen,
+        out DotSwiftBuffer resultBuffer)
+    {
+        nint ctx = handle.Context;
+        if (ctx == 0) throw new ObjectDisposedException("SwiftCallbackInterface");
+
+        DotSwiftBuffer result = default;
+        DotSwiftBuffer error = default;
+        byte status = 0;
+
+        ((delegate* unmanaged[Cdecl]<nint, int, byte*, int, DotSwiftBuffer*, byte*, DotSwiftBuffer*, void>)invokeSyncPtr)(
+            ctx, methodId, argsData, argsLen, &result, &status, &error);
+        GC.KeepAlive(handle);
+
+        if (status != 0)
+        {
+            DotSwiftBuffer.Free(result);
+            throw DecodeSwiftError(status, error);
+        }
+
+        DotSwiftBuffer.Free(error);
+        resultBuffer = result;
+    }
+
+    /// <summary>
+    /// Invokes an asynchronous Swift closure trampoline and bridges its completion and cancellation to a <see cref="Task{TResult}"/>.
+    /// </summary>
+    public static Task<T> InvokeAsync<T>(
+        DotSwiftCallbackHandle handle,
+        nint invokePtr,
+        nint cancelTaskPtr,
+        nint releaseTaskPtr,
+        byte* argsData,
+        int argsLen,
+        CancellationToken cancellationToken,
+        Func<DotSwiftBuffer, T>? decodeResult)
+    {
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return Task.FromCanceled<T>(cancellationToken);
+        }
+
+        nint ctx = handle.Context;
+        if (ctx == 0)
+        {
+            return Task.FromException<T>(new ObjectDisposedException("SwiftCallback"));
+        }
+
+        var state = new DotSwiftAsyncCallbackState<T>(cancelTaskPtr, releaseTaskPtr, decodeResult);
+        nint completionCtx = GCHandle.ToIntPtr(GCHandle.Alloc(state));
+        delegate* unmanaged[Cdecl]<nint, byte, DotSwiftBuffer, void> completePtr = &OnAsyncComplete;
+
+        nint taskHandle = ((delegate* unmanaged[Cdecl]<nint, byte*, int, nint, nint, nint>)invokePtr)(
+            ctx, argsData, argsLen, completionCtx, (nint)completePtr);
+        GC.KeepAlive(handle);
+
+        state.AttachTask(taskHandle, cancellationToken);
+        return state.Task;
+    }
+
+    /// <summary>
+    /// Invokes a void-returning asynchronous Swift closure trampoline and bridges its completion and cancellation to a <see cref="Task"/>.
+    /// </summary>
+    public static Task InvokeAsyncVoid(
+        DotSwiftCallbackHandle handle,
+        nint invokePtr,
+        nint cancelTaskPtr,
+        nint releaseTaskPtr,
+        byte* argsData,
+        int argsLen,
+        CancellationToken cancellationToken)
+        => InvokeAsync<byte>(handle, invokePtr, cancelTaskPtr, releaseTaskPtr, argsData, argsLen, cancellationToken, decodeResult: null);
+
+    /// <summary>
+    /// Invokes an asynchronous method on a Swift reverse-interface implementation returning <see cref="Task{TResult}"/>.
+    /// </summary>
+    public static Task<T> InvokeInterfaceAsync<T>(
+        DotSwiftCallbackHandle handle,
+        nint invokeAsyncPtr,
+        nint cancelTaskPtr,
+        nint releaseTaskPtr,
+        int methodId,
+        byte* argsData,
+        int argsLen,
+        CancellationToken cancellationToken,
+        Func<DotSwiftBuffer, T>? decodeResult)
+    {
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return Task.FromCanceled<T>(cancellationToken);
+        }
+
+        nint ctx = handle.Context;
+        if (ctx == 0)
+        {
+            return Task.FromException<T>(new ObjectDisposedException("SwiftCallbackInterface"));
+        }
+
+        var state = new DotSwiftAsyncCallbackState<T>(cancelTaskPtr, releaseTaskPtr, decodeResult);
+        nint completionCtx = GCHandle.ToIntPtr(GCHandle.Alloc(state));
+        delegate* unmanaged[Cdecl]<nint, byte, DotSwiftBuffer, void> completePtr = &OnAsyncComplete;
+
+        nint taskHandle = ((delegate* unmanaged[Cdecl]<nint, int, byte*, int, nint, nint, nint>)invokeAsyncPtr)(
+            ctx, methodId, argsData, argsLen, completionCtx, (nint)completePtr);
+        GC.KeepAlive(handle);
+
+        state.AttachTask(taskHandle, cancellationToken);
+        return state.Task;
+    }
+
+    /// <summary>
+    /// Invokes a void-returning asynchronous method on a Swift reverse-interface implementation.
+    /// </summary>
+    public static Task InvokeInterfaceAsyncVoid(
+        DotSwiftCallbackHandle handle,
+        nint invokeAsyncPtr,
+        nint cancelTaskPtr,
+        nint releaseTaskPtr,
+        int methodId,
+        byte* argsData,
+        int argsLen,
+        CancellationToken cancellationToken)
+        => InvokeInterfaceAsync<byte>(handle, invokeAsyncPtr, cancelTaskPtr, releaseTaskPtr, methodId, argsData, argsLen, cancellationToken, decodeResult: null);
+
+    /// <summary>
+    /// Reads a <see cref="DotSwiftSyncCallback"/> encoded as 3 little-endian 64-bit pointer integers from <paramref name="reader"/>.
+    /// </summary>
+    public static DotSwiftSyncCallback ReadSyncCallback(ref DotSwiftWireReader reader)
+        => new()
+        {
+            Context = (nint)reader.ReadInt64(),
+            Invoke = (nint)reader.ReadInt64(),
+            Release = (nint)reader.ReadInt64()
+        };
+
+    /// <summary>
+    /// Reads a <see cref="DotSwiftAsyncCallback"/> encoded as 5 little-endian 64-bit pointer integers from <paramref name="reader"/>.
+    /// </summary>
+    public static DotSwiftAsyncCallback ReadAsyncCallback(ref DotSwiftWireReader reader)
+        => new()
+        {
+            Context = (nint)reader.ReadInt64(),
+            Invoke = (nint)reader.ReadInt64(),
+            CancelTask = (nint)reader.ReadInt64(),
+            ReleaseTask = (nint)reader.ReadInt64(),
+            Release = (nint)reader.ReadInt64()
+        };
+
+    /// <summary>
+    /// Reads a <see cref="DotSwiftCallbackInterface"/> encoded as 6 little-endian 64-bit pointer integers from <paramref name="reader"/>.
+    /// </summary>
+    public static DotSwiftCallbackInterface ReadCallbackInterface(ref DotSwiftWireReader reader)
+        => new()
+        {
+            Context = (nint)reader.ReadInt64(),
+            InvokeSync = (nint)reader.ReadInt64(),
+            InvokeAsync = (nint)reader.ReadInt64(),
+            CancelTask = (nint)reader.ReadInt64(),
+            ReleaseTask = (nint)reader.ReadInt64(),
+            Release = (nint)reader.ReadInt64()
+        };
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static void OnAsyncComplete(nint completionContext, byte status, DotSwiftBuffer payload)
+    {
+        if (completionContext == 0)
+        {
+            DotSwiftBuffer.Free(payload);
+            return;
+        }
+
+        var gcHandle = GCHandle.FromIntPtr(completionContext);
+        var state = (IDotSwiftAsyncCallbackState?)gcHandle.Target;
+        gcHandle.Free();
+
+        if (state is null)
+        {
+            DotSwiftBuffer.Free(payload);
+            return;
+        }
+
+        state.Complete(status, payload);
+    }
+}

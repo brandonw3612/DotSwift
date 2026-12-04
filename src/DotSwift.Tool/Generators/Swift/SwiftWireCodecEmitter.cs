@@ -74,6 +74,19 @@ internal static class SwiftWireCodecEmitter
                 break;
             }
 
+            case "Delegate":
+            {
+                string cbVar = $"__cb_{tempId++}";
+                SwiftCallbackEmitter.EmitBoxDelegateStatements(sb, catalog.Manifest, type, expression, cbVar, indent, catalog, ref tempId);
+                string writeFn = type.IsAsync ? "_dotSwiftWriteAsyncCallback" : "_dotSwiftWriteSyncCallback";
+                sb.AppendLine($"{indent}{writeFn}({cbVar}, to: &{writerName})");
+                break;
+            }
+
+            case "CallbackInterface":
+                sb.AppendLine($"{indent}_dotSwiftWrite_{SwiftFormatting.SanitizeHelperName(type.Name!)}({expression}, to: &{writerName})");
+                break;
+
             case "Optional":
             {
                 string unwrappedVar = $"__u_{tempId++}";

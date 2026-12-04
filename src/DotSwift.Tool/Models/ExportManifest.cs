@@ -28,6 +28,10 @@ public sealed class ExportManifest
     [JsonPropertyName("freeBufferEntryPoint")]
     public string FreeBufferEntryPoint { get; set; } = string.Empty;
 
+    /// <summary>Gets or sets the C ABI entry point name for allocating native binary wire buffers from Swift callbacks.</summary>
+    [JsonPropertyName("allocBufferEntryPoint")]
+    public string AllocBufferEntryPoint { get; set; } = string.Empty;
+
     /// <summary>Gets or sets the C ABI entry point name for creating a cancellation token source handle.</summary>
     [JsonPropertyName("cancelCreateEntryPoint")]
     public string CancelCreateEntryPoint { get; set; } = string.Empty;
@@ -56,6 +60,10 @@ public sealed class ExportManifest
     [JsonPropertyName("objects")]
     public List<ExportedObjectManifest> Objects { get; set; } = [];
 
+    /// <summary>Gets or sets all exported <c>[SwiftProtocol]</c> reverse-interface descriptors.</summary>
+    [JsonPropertyName("callbackInterfaces")]
+    public List<ExportedCallbackInterfaceManifest> CallbackInterfaces { get; set; } = [];
+
     /// <summary>Gets or sets all top-level exported static method descriptors.</summary>
     [JsonPropertyName("methods")]
     public List<ExportedMethodManifest> Methods { get; set; } = [];
@@ -79,6 +87,48 @@ public sealed class ExportManifest
         || Objects.Any(o =>
             o.InstanceMethods.Any(m => (m.IsAsync || m.IsStream) && m.HasCancellationToken)
             || o.StaticMethods.Any(m => (m.IsAsync || m.IsStream) && m.HasCancellationToken));
+
+    /// <summary>Gets a value indicating whether any exported signature uses Swift delegates or reverse callback interfaces.</summary>
+    [JsonIgnore]
+    public bool HasAnyCallbacks =>
+        CallbackInterfaces.Count > 0
+        || ContainsAnyTypeMatching(t => t.Kind is "Delegate" or "CallbackInterface");
+
+    private bool ContainsAnyTypeMatching(Func<TypeRefManifest, bool> predicate)
+    {
+        foreach (var method in Methods)
+        {
+            if (MatchesRecursive(method.ReturnType, predicate)) return true;
+            if (method.Parameters.Any(p => MatchesRecursive(p.Type, predicate))) return true;
+        }
+        foreach (var obj in Objects)
+        {
+            if (obj.Constructors.Any(c => c.Parameters.Any(p => MatchesRecursive(p.Type, predicate)))) return true;
+            if (obj.Properties.Any(p => MatchesRecursive(p.Type, predicate))) return true;
+            if (obj.InstanceMethods.Any(m => MatchesRecursive(m.ReturnType, predicate) || m.Parameters.Any(p => MatchesRecursive(p.Type, predicate)))) return true;
+            if (obj.StaticMethods.Any(m => MatchesRecursive(m.ReturnType, predicate) || m.Parameters.Any(p => MatchesRecursive(p.Type, predicate)))) return true;
+        }
+        foreach (var dto in Dtos)
+        {
+            if (dto.Fields.Any(f => MatchesRecursive(f.Type, predicate))) return true;
+        }
+        foreach (var union in Unions)
+        {
+            if (union.Variants.Any(v => v.PayloadType is not null && MatchesRecursive(v.PayloadType, predicate))) return true;
+        }
+        return false;
+    }
+
+    private static bool MatchesRecursive(TypeRefManifest type, Func<TypeRefManifest, bool> predicate)
+    {
+        if (predicate(type)) return true;
+        if (type.ElementType is not null && MatchesRecursive(type.ElementType, predicate)) return true;
+        if (type.KeyType is not null && MatchesRecursive(type.KeyType, predicate)) return true;
+        if (type.ValueType is not null && MatchesRecursive(type.ValueType, predicate)) return true;
+        if (type.ReturnType is not null && MatchesRecursive(type.ReturnType, predicate)) return true;
+        if (type.Parameters is not null && type.Parameters.Any(p => MatchesRecursive(p.Type, predicate))) return true;
+        return false;
+    }
 
     /// <summary>
     /// Reads and deserializes an <see cref="ExportManifest"/> from a raw JSON file or a comment-wrapped

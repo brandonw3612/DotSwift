@@ -9,6 +9,9 @@ namespace DotSwift.Tool.Generators.Swift;
 /// </summary>
 internal sealed class SwiftTypeCatalog
 {
+    /// <summary>Gets the root export manifest.</summary>
+    public ExportManifest Manifest { get; }
+
     /// <summary>Gets exported DTOs indexed by Swift struct name.</summary>
     public Dictionary<string, ExportedDtoManifest> Dtos { get; }
 
@@ -24,6 +27,7 @@ internal sealed class SwiftTypeCatalog
     /// <param name="manifest">The export manifest to index.</param>
     public SwiftTypeCatalog(ExportManifest manifest)
     {
+        Manifest = manifest;
         Dtos = manifest.Dtos.ToDictionary(d => d.Name, StringComparer.Ordinal);
         Unions = manifest.Unions.ToDictionary(u => u.Name, StringComparer.Ordinal);
         Objects = manifest.Objects.ToDictionary(o => o.Name, StringComparer.Ordinal);
@@ -45,6 +49,18 @@ internal sealed class SwiftTypeCatalog
     /// <returns><see langword="true"/> if an object handle is reachable from any variant; otherwise, <see langword="false"/>.</returns>
     public bool UnionContainsObject(ExportedUnionManifest union)
         => UnionContainsObject(union, new HashSet<string>(StringComparer.Ordinal));
+
+    /// <summary>
+    /// Determines whether <paramref name="dto"/> directly or transitively contains any Swift delegate or reverse callback interface.
+    /// </summary>
+    public bool DtoContainsCallback(ExportedDtoManifest dto)
+        => DtoContainsCallback(dto, new HashSet<string>(StringComparer.Ordinal));
+
+    /// <summary>
+    /// Determines whether <paramref name="union"/> directly or transitively contains any Swift delegate or reverse callback interface.
+    /// </summary>
+    public bool UnionContainsCallback(ExportedUnionManifest union)
+        => UnionContainsCallback(union, new HashSet<string>(StringComparer.Ordinal));
 
     /// <summary>
     /// Determines whether encoding a value of <paramref name="type"/> into <c>DotSwiftWireWriter</c> can throw in Swift
@@ -177,6 +193,30 @@ internal sealed class SwiftTypeCatalog
             || (type.ValueType is not null && TypeContainsObject(type.ValueType, visited)),
         "Dto" => type.Name is not null && Dtos.TryGetValue(type.Name, out var nestedDto) && DtoContainsObject(nestedDto, visited),
         "Union" => type.Name is not null && Unions.TryGetValue(type.Name, out var nestedUnion) && UnionContainsObject(nestedUnion, visited),
+        _ => false
+    };
+
+    private bool DtoContainsCallback(ExportedDtoManifest dto, HashSet<string> visited)
+    {
+        if (!visited.Add("D:" + dto.Name)) return false;
+        return dto.Fields.Any(field => TypeContainsCallback(field.Type, visited));
+    }
+
+    private bool UnionContainsCallback(ExportedUnionManifest union, HashSet<string> visited)
+    {
+        if (!visited.Add("U:" + union.Name)) return false;
+        return union.Variants.Any(variant => variant.PayloadType is not null && TypeContainsCallback(variant.PayloadType, visited));
+    }
+
+    private bool TypeContainsCallback(TypeRefManifest type, HashSet<string> visited) => type.Kind switch
+    {
+        "Delegate" or "CallbackInterface" => true,
+        "Optional" or "List" or "Set" => type.ElementType is not null && TypeContainsCallback(type.ElementType, visited),
+        "Dictionary" =>
+            (type.KeyType is not null && TypeContainsCallback(type.KeyType, visited))
+            || (type.ValueType is not null && TypeContainsCallback(type.ValueType, visited)),
+        "Dto" => type.Name is not null && Dtos.TryGetValue(type.Name, out var nestedDto) && DtoContainsCallback(nestedDto, visited),
+        "Union" => type.Name is not null && Unions.TryGetValue(type.Name, out var nestedUnion) && UnionContainsCallback(nestedUnion, visited),
         _ => false
     };
 }

@@ -41,8 +41,48 @@ public static class CHeaderGenerator
         sb.AppendLine();
         sb.AppendLine($"typedef void (*{asyncCallbackType})(void* context, uint8_t status, {bufferType} payload);");
         sb.AppendLine();
+        if (manifest.HasAnyCallbacks)
+        {
+            string asyncCompletionType = $"{manifest.SymbolPrefix}_async_completion";
+            string syncCallbackType = $"{manifest.SymbolPrefix}_sync_callback";
+            string asyncCallbackHandleType = $"{manifest.SymbolPrefix}_async_callback_handle";
+            string callbackInterfaceType = $"{manifest.SymbolPrefix}_callback_interface";
+
+            sb.AppendLine($"typedef void (*{asyncCompletionType})(void* completion_context, uint8_t status, {bufferType} payload);");
+            sb.AppendLine();
+            sb.AppendLine("typedef struct {");
+            sb.AppendLine("    void* context;");
+            sb.AppendLine($"    void (*invoke)(void* context, const uint8_t* args_data, int32_t args_len, {bufferType}* out_result, uint8_t* out_status, {bufferType}* out_error);");
+            sb.AppendLine("    void (*release)(void* context);");
+            sb.AppendLine($"}} {syncCallbackType};");
+            sb.AppendLine();
+            sb.AppendLine("typedef struct {");
+            sb.AppendLine("    void* context;");
+            sb.AppendLine($"    void* (*invoke)(void* context, const uint8_t* args_data, int32_t args_len, void* completion_context, {asyncCompletionType} complete_fn);");
+            sb.AppendLine("    void (*cancel_task)(void* task_handle);");
+            sb.AppendLine("    void (*release_task)(void* task_handle);");
+            sb.AppendLine("    void (*release)(void* context);");
+            sb.AppendLine($"}} {asyncCallbackHandleType};");
+            sb.AppendLine();
+            sb.AppendLine("typedef struct {");
+            sb.AppendLine("    void* context;");
+            sb.AppendLine($"    void (*invoke_sync)(void* context, int32_t method_id, const uint8_t* args_data, int32_t args_len, {bufferType}* out_result, uint8_t* out_status, {bufferType}* out_error);");
+            sb.AppendLine($"    void* (*invoke_async)(void* context, int32_t method_id, const uint8_t* args_data, int32_t args_len, void* completion_context, {asyncCompletionType} complete_fn);");
+            sb.AppendLine("    void (*cancel_task)(void* task_handle);");
+            sb.AppendLine("    void (*release_task)(void* task_handle);");
+            sb.AppendLine("    void (*release)(void* context);");
+            sb.AppendLine($"}} {callbackInterfaceType};");
+            sb.AppendLine();
+        }
         sb.AppendLine($"void {manifest.FreeStringEntryPoint}(char* ptr);");
         sb.AppendLine($"void {manifest.FreeBufferEntryPoint}({bufferType} buffer);");
+        if (manifest.HasAnyCallbacks)
+        {
+            string allocEntryPoint = string.IsNullOrEmpty(manifest.AllocBufferEntryPoint)
+                ? $"{manifest.SymbolPrefix}_alloc_buffer"
+                : manifest.AllocBufferEntryPoint;
+            sb.AppendLine($"{bufferType} {allocEntryPoint}(int32_t length);");
+        }
 
         if (manifest.HasAnyCancellableAsyncMethods)
         {
@@ -55,7 +95,7 @@ public static class CHeaderGenerator
         foreach (var method in manifest.Methods)
         {
             sb.AppendLine();
-            EmitMethodPrototype(sb, method, hasSelfParameter: false, bufferType, asyncCallbackType);
+            EmitMethodPrototype(sb, method, hasSelfParameter: false, manifest.SymbolPrefix, bufferType, asyncCallbackType);
         }
 
         // Stateful object exports
@@ -75,7 +115,7 @@ public static class CHeaderGenerator
 
             foreach (var constructor in exportedObject.Constructors)
             {
-                var cParams = BuildCParameters(constructor.Parameters);
+                var cParams = BuildCParameters(constructor.Parameters, manifest.SymbolPrefix);
                 cParams.Add($"{bufferType}* out_error");
                 sb.AppendLine($"void* {constructor.EntryPoint}({string.Join(", ", cParams)});");
             }
@@ -84,26 +124,26 @@ public static class CHeaderGenerator
             {
                 if (!property.OmitGetter && !string.IsNullOrEmpty(property.GetterEntryPoint))
                 {
-                    string returnType = property.Type.UsesBinaryWire ? bufferType : ToCType(property.Type, isReturn: true);
+                    string returnType = property.Type.UsesBinaryWire ? bufferType : ToCType(property.Type, isReturn: true, manifest.SymbolPrefix);
                     sb.AppendLine($"{returnType} {property.GetterEntryPoint}(void* self, {bufferType}* out_error);");
                 }
                 if (!string.IsNullOrEmpty(property.SetterEntryPoint))
                 {
                     string valueParam = property.Type.UsesBinaryWire
                         ? "const uint8_t* value_data, int32_t value_len"
-                        : $"{ToCType(property.Type, isReturn: false)} value";
+                        : $"{ToCType(property.Type, isReturn: false, manifest.SymbolPrefix)} value";
                     sb.AppendLine($"void {property.SetterEntryPoint}(void* self, {valueParam}, {bufferType}* out_error);");
                 }
             }
 
             foreach (var method in exportedObject.InstanceMethods)
             {
-                EmitMethodPrototype(sb, method, hasSelfParameter: true, bufferType, asyncCallbackType);
+                EmitMethodPrototype(sb, method, hasSelfParameter: true, manifest.SymbolPrefix, bufferType, asyncCallbackType);
             }
 
             foreach (var method in exportedObject.StaticMethods)
             {
-                EmitMethodPrototype(sb, method, hasSelfParameter: false, bufferType, asyncCallbackType);
+                EmitMethodPrototype(sb, method, hasSelfParameter: false, manifest.SymbolPrefix, bufferType, asyncCallbackType);
             }
         }
 
@@ -142,6 +182,7 @@ public static class CHeaderGenerator
         StringBuilder sb,
         ExportedMethodManifest method,
         bool hasSelfParameter,
+        string symbolPrefix,
         string bufferType,
         string asyncCallbackType)
     {
@@ -150,7 +191,7 @@ public static class CHeaderGenerator
             ? "void"
             : method.ReturnType.UsesBinaryWire
                 ? bufferType
-                : ToCType(method.ReturnType, isReturn: true);
+                : ToCType(method.ReturnType, isReturn: true, symbolPrefix);
 
         var cParams = new List<string>();
         if (hasSelfParameter)
@@ -158,7 +199,7 @@ public static class CHeaderGenerator
             cParams.Add("void* self");
         }
 
-        cParams.AddRange(BuildCParameters(method.Parameters));
+        cParams.AddRange(BuildCParameters(method.Parameters, symbolPrefix));
 
         if (usesCallback)
         {
@@ -178,13 +219,7 @@ public static class CHeaderGenerator
         sb.AppendLine($"{returnType} {method.EntryPoint}({parameterList});");
     }
 
-    /// <summary>
-    /// Converts exported parameter descriptors into C parameter declarations, expanding wire-serialized
-    /// parameters into <c>(const uint8_t* name_data, int32_t name_len)</c> pairs.
-    /// </summary>
-    /// <param name="parameters">The parameter descriptors to convert.</param>
-    /// <returns>The ordered list of C parameter declarations.</returns>
-    private static List<string> BuildCParameters(IReadOnlyList<ExportedParameterManifest> parameters)
+    private static List<string> BuildCParameters(IReadOnlyList<ExportedParameterManifest> parameters, string symbolPrefix)
     {
         var cParams = new List<string>();
         foreach (var parameter in parameters)
@@ -196,22 +231,19 @@ public static class CHeaderGenerator
             }
             else
             {
-                cParams.Add($"{ToCType(parameter.Type, isReturn: false)} {parameter.Name}");
+                cParams.Add($"{ToCType(parameter.Type, isReturn: false, symbolPrefix)} {parameter.Name}");
             }
         }
         return cParams;
     }
 
-    /// <summary>
-    /// Maps a scalar <see cref="TypeRefManifest"/> (including enums via their underlying integral type) to its C type name.
-    /// </summary>
-    /// <param name="type">The scalar type descriptor.</param>
-    /// <param name="isReturn">Whether the type appears in a return position (controls <c>char*</c> vs. <c>const char*</c>).</param>
-    /// <returns>The C type syntax.</returns>
-    private static string ToCType(TypeRefManifest type, bool isReturn)
-        => type.Kind == "Enum"
-            ? ToPrimitiveCType(type.UnderlyingType ?? "Int32", isReturn)
-            : ToPrimitiveCType(type.Kind, isReturn);
+    private static string ToCType(TypeRefManifest type, bool isReturn, string symbolPrefix) => type.Kind switch
+    {
+        "Enum" => ToPrimitiveCType(type.UnderlyingType ?? "Int32", isReturn),
+        "Delegate" => type.IsAsync ? $"{symbolPrefix}_async_callback_handle" : $"{symbolPrefix}_sync_callback",
+        "CallbackInterface" => $"{symbolPrefix}_callback_interface",
+        _ => ToPrimitiveCType(type.Kind, isReturn)
+    };
 
     /// <summary>
     /// Maps a primitive DotSwift kind string to its standard <c>&lt;stdint.h&gt;</c> / C ABI type.

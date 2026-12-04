@@ -77,7 +77,8 @@ internal static class SwiftObjectEmitter
             {
                 if (hasMembers) sb.AppendLine();
                 hasMembers = true;
-                sb.AppendLine($"    func set{SwiftFormatting.ToUpperCamelCase(property.Name)}(_ value: {SwiftFormatting.ToSwiftType(property.Type)}) throws");
+                string escapingPrefix = property.Type.Kind == "Delegate" ? "@escaping " : string.Empty;
+                sb.AppendLine($"    func set{SwiftFormatting.ToUpperCamelCase(property.Name)}(_ value: {escapingPrefix}{SwiftFormatting.ToSwiftType(property.Type)}) throws");
             }
         }
 
@@ -531,6 +532,8 @@ internal static class SwiftObjectEmitter
 
         var wireWriterVars = SwiftMethodEmitter.EmitWireWriters(
             sb, constructor.Parameters, "        ", wrapThrowingWritesWithFatalError: false, catalog, ref tempId);
+        var boxedCallbacks = SwiftMethodEmitter.EmitBoxCallbackParameters(
+            sb, manifest, constructor.Parameters, "        ", catalog, ref tempId);
 
         sb.AppendLine($"        var __err = {bufferType}(data: nil, length: 0)");
 
@@ -548,6 +551,7 @@ internal static class SwiftObjectEmitter
             constructor.Parameters,
             wireWriterVars,
             borrowedObjectHandleVars: null,
+            boxedCallbackVars: boxedCallbacks,
             callArgs,
             ref indentLevel,
             (openCount, level) => openCount == 0 ? string.Empty : $"{new string(' ', level * 4)}return try ");
@@ -635,7 +639,8 @@ internal static class SwiftObjectEmitter
                 sb.AppendLine();
             }
 
-            sb.AppendLine($"    {accessPrefix}func set{SwiftFormatting.ToUpperCamelCase(property.Name)}(_ value: {swiftType}) throws {{");
+            string escapingPrefix = property.Type.Kind == "Delegate" ? "@escaping " : string.Empty;
+            sb.AppendLine($"    {accessPrefix}func set{SwiftFormatting.ToUpperCamelCase(property.Name)}(_ value: {escapingPrefix}{swiftType}) throws {{");
             sb.AppendLine($"        let __selfHandle = {selfBorrow}");
             sb.AppendLine($"        var __err = {bufferType}(data: nil, length: 0)");
 
@@ -654,6 +659,19 @@ internal static class SwiftObjectEmitter
                 sb.AppendLine($"            {property.SetterEntryPoint}(__selfHandle, __c_val, &__err)");
                 SwiftMethodEmitter.EmitSyncErrorCheck(sb, manifest, "            ", noThrow: false);
                 sb.AppendLine("        }");
+            }
+            else if (property.Type.Kind == "Delegate")
+            {
+                SwiftCallbackEmitter.EmitBoxDelegateStatements(sb, manifest, property.Type, "value", "__cb_val", "        ", catalog, ref tempId);
+                sb.AppendLine($"        {property.SetterEntryPoint}(__selfHandle, __cb_val, &__err)");
+                SwiftMethodEmitter.EmitSyncErrorCheck(sb, manifest, "        ", noThrow: false);
+            }
+            else if (property.Type.Kind == "CallbackInterface")
+            {
+                string helperName = SwiftFormatting.SanitizeHelperName(property.Type.Name!);
+                sb.AppendLine($"        let __cb_val = _dotSwiftBox_{helperName}(value)");
+                sb.AppendLine($"        {property.SetterEntryPoint}(__selfHandle, __cb_val, &__err)");
+                SwiftMethodEmitter.EmitSyncErrorCheck(sb, manifest, "        ", noThrow: false);
             }
             else
             {

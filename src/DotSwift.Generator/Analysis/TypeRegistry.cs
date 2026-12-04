@@ -81,6 +81,12 @@ internal sealed class TypeRegistry(DiagnosticCollector diagnostics)
     private readonly Dictionary<string, (string SwiftName, bool IsInterface)>
         _objectStubs = new(StringComparer.Ordinal);
 
+    private readonly Dictionary<string, string>
+        _callbackInterfaceStubs = new(StringComparer.Ordinal);
+
+    private readonly HashSet<string>
+        _failedCallbackInterfaces = new(StringComparer.Ordinal);
+
     private readonly Dictionary<string, string> _swiftNameOwners = new(StringComparer.Ordinal);
     private readonly HashSet<string> _visitingDtos = new(StringComparer.Ordinal);
     private readonly HashSet<string> _visitingUnions = new(StringComparer.Ordinal);
@@ -109,6 +115,32 @@ internal sealed class TypeRegistry(DiagnosticCollector diagnostics)
         CheckSwiftNameCollision(swiftName, cSharpFullName, location);
         _objectStubs[cSharpFullName] = (swiftName, isInterface);
     }
+
+    /// <summary>
+    /// Pre-registers an exported <c>[SwiftProtocol]</c> reverse interface so subsequent type lookups resolve it as
+    /// <see cref="SwiftTypeKind.CallbackInterface"/>.
+    /// </summary>
+    public void RegisterCallbackInterfaceStub(string cSharpFullName, string swiftName, Location? location)
+    {
+        CheckSwiftNameCollision(swiftName, cSharpFullName, location);
+        _callbackInterfaceStubs[cSharpFullName] = swiftName;
+    }
+
+    /// <summary>
+    /// Removes a previously registered <c>[SwiftProtocol]</c> stub when its member extraction fails validation,
+    /// recording it as failed so downstream usages do not emit misleading secondary <c>DSW001</c> diagnostics
+    /// or reference a non-existent proxy class.
+    /// </summary>
+    public void UnregisterCallbackInterfaceStub(string cSharpFullName)
+    {
+        _callbackInterfaceStubs.Remove(cSharpFullName);
+        _failedCallbackInterfaces.Add(cSharpFullName);
+    }
+
+    /// <summary>
+    /// Returns whether <paramref name="cSharpFullName"/> is already registered as a <c>[SwiftObject]</c>.
+    /// </summary>
+    public bool IsRegisteredObject(string cSharpFullName) => _objectStubs.ContainsKey(cSharpFullName);
 
     /// <summary>
     /// Pre-registers an explicit <c>[SwiftUnion]</c> specification so references to <paramref name="baseType"/>
@@ -295,6 +327,12 @@ internal sealed class TypeRegistry(DiagnosticCollector diagnostics)
             return true;
         }
 
+        // 5b. Delegates (Action, Func, and custom delegates flowing from Swift to .NET)
+        if (namedType.TypeKind == TypeKind.Delegate)
+        {
+            return TryResolveDelegateType(namedType, requireConstructible, location, contextName, out result);
+        }
+
         // 6. Generic ReadOnlyMemory<byte>, Lists, Sets, and Dictionaries
         if (namedType.IsGenericType)
         {
@@ -312,7 +350,7 @@ internal sealed class TypeRegistry(DiagnosticCollector diagnostics)
             }
         }
 
-        // 7. Exported stateful object handle (checked before Union and DTO)
+        // 7. Exported stateful object handle or reverse callback interface (checked before Union and DTO)
         string fullName = namedType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
         if (_objectStubs.TryGetValue(fullName, out var objectStub))
         {
@@ -322,6 +360,35 @@ internal sealed class TypeRegistry(DiagnosticCollector diagnostics)
                 swiftName: objectStub.SwiftName,
                 isValueType: false,
                 isInterfaceObject: objectStub.IsInterface
+            );
+            return true;
+        }
+
+        if (_failedCallbackInterfaces.Contains(fullName))
+        {
+            // Root-cause DSW007/DSW001 was already reported on the [SwiftProtocol] declaration.
+            result = null!;
+            return false;
+        }
+
+        if (_callbackInterfaceStubs.TryGetValue(fullName, out var callbackSwiftName))
+        {
+            if (!requireConstructible)
+            {
+                _diagnostics.Report(
+                    DiagnosticDescriptors.UnsupportedType,
+                    location,
+                    namedType.ToDisplayString(),
+                    contextName);
+                result = null!;
+                return false;
+            }
+
+            result = new TypeRef(
+                SwiftTypeKind.CallbackInterface,
+                fullName,
+                swiftName: callbackSwiftName,
+                isValueType: false
             );
             return true;
         }
@@ -593,6 +660,16 @@ internal sealed class TypeRegistry(DiagnosticCollector diagnostics)
             {
                 return false;
             }
+            if (!requireConstructible && DtoContainsSwiftCallback(existing.CSharpFullName,
+                    new HashSet<string>(StringComparer.Ordinal)))
+            {
+                _diagnostics.Report(
+                    DiagnosticDescriptors.UnsupportedType,
+                    location,
+                    dtoType.ToDisplayString(),
+                    contextName);
+                return false;
+            }
             return true;
         }
 
@@ -699,6 +776,16 @@ internal sealed class TypeRegistry(DiagnosticCollector diagnostics)
             if (requireConstructible && !ValidateUnionConstructible(existing.CSharpFullName, location,
                     new HashSet<string>(StringComparer.Ordinal)))
             {
+                return false;
+            }
+            if (!requireConstructible && UnionContainsSwiftCallback(existing.CSharpFullName,
+                    new HashSet<string>(StringComparer.Ordinal)))
+            {
+                _diagnostics.Report(
+                    DiagnosticDescriptors.UnsupportedType,
+                    location,
+                    spec.BaseType.ToDisplayString(),
+                    spec.BaseType.Name);
                 return false;
             }
             return true;
@@ -1221,4 +1308,158 @@ internal sealed class TypeRegistry(DiagnosticCollector diagnostics)
         constructorMemberIndices = ImmutableArray<int>.Empty;
         return false;
     }
+
+    /// <summary>
+    /// Resolves a .NET delegate type (<c>Action</c>, <c>Func</c>, or custom <c>delegate</c>) flowing from Swift to .NET,
+    /// supporting synchronous and asynchronous (<c>Task</c>/<c>ValueTask</c>) signatures with optional <c>CancellationToken</c>.
+    /// </summary>
+    private bool TryResolveDelegateType(
+        INamedTypeSymbol delegateType,
+        bool requireConstructible,
+        Location? location,
+        string contextName,
+        out TypeRef result)
+    {
+        // Delegates are only supported in Swift -> .NET input positions (FromSwift).
+        if (!requireConstructible)
+        {
+            _diagnostics.Report(
+                DiagnosticDescriptors.UnsupportedType,
+                location,
+                delegateType.ToDisplayString(),
+                contextName);
+            result = null!;
+            return false;
+        }
+
+        var invoke = delegateType.DelegateInvokeMethod;
+        if (invoke is null
+            || invoke.IsGenericMethod
+            || SymbolMetadata.TryUnwrapAsyncStreamReturnType(invoke.ReturnType, out _))
+        {
+            _diagnostics.Report(
+                DiagnosticDescriptors.UnsupportedType,
+                location,
+                delegateType.ToDisplayString(),
+                contextName);
+            result = null!;
+            return false;
+        }
+
+        bool isAsync = SymbolMetadata.TryUnwrapAsyncReturnType(
+            invoke.ReturnType,
+            out ITypeSymbol? unwrappedAsyncReturn,
+            out bool isValueTask);
+
+        // Callback return value flows Swift -> .NET (FromSwift => requireConstructible: true)
+        TypeRef returnType;
+        if (isAsync && unwrappedAsyncReturn is null)
+        {
+            returnType = new TypeRef(SwiftTypeKind.Void, "void", isValueType: true);
+        }
+        else if (!TryResolve(
+            isAsync ? unwrappedAsyncReturn! : invoke.ReturnType,
+            allowVoid: true,
+            requireConstructible: true,
+            location,
+            $"{contextName} return",
+            out returnType))
+        {
+            result = null!;
+            return false;
+        }
+
+        // Callback arguments flow .NET -> Swift (ToSwift => requireConstructible: false)
+        var paramsBuilder = ImmutableArray.CreateBuilder<ExportedParameter>(invoke.Parameters.Length);
+        foreach (var param in invoke.Parameters)
+        {
+            if (!SymbolMetadata.TryValidateParameterModifier(
+                param,
+                contextName,
+                location,
+                _diagnostics,
+                out bool isInParameter))
+            {
+                result = null!;
+                return false;
+            }
+
+            if (param.Type.ToDisplayString() == WellKnownTypes.CancellationToken)
+            {
+                if (!isAsync)
+                {
+                    _diagnostics.Report(
+                        DiagnosticDescriptors.UnsupportedType,
+                        location,
+                        param.Type.ToDisplayString(),
+                        $"{contextName}.{param.Name}");
+                    result = null!;
+                    return false;
+                }
+
+                paramsBuilder.Add(new ExportedParameter(
+                    param.Name,
+                    new TypeRef(
+                        SwiftTypeKind.CancellationToken,
+                        $"global::{WellKnownTypes.CancellationToken}",
+                        isValueType: true),
+                    isInParameter: isInParameter));
+                continue;
+            }
+
+            if (!TryResolve(
+                param.Type,
+                allowVoid: false,
+                requireConstructible: false,
+                location,
+                $"{contextName}.{param.Name}",
+                out var paramType))
+            {
+                result = null!;
+                return false;
+            }
+
+            paramsBuilder.Add(new ExportedParameter(
+                param.Name,
+                paramType,
+                isInParameter: isInParameter));
+        }
+
+        result = new TypeRef(
+            SwiftTypeKind.Delegate,
+            SymbolMetadata.FormatExactCSharpType(delegateType),
+            isValueType: false,
+            delegateParameters: paramsBuilder.ToImmutable(),
+            delegateReturnType: returnType,
+            delegateIsAsync: isAsync,
+            delegateIsValueTask: isValueTask);
+        return true;
+    }
+
+    private bool DtoContainsSwiftCallback(string dtoFullName, HashSet<string> visited)
+    {
+        if (!visited.Add("D:" + dtoFullName)) return false;
+        if (!_dtos.TryGetValue(dtoFullName, out var dto)) return false;
+        return dto.Members.Any(m => TypeContainsSwiftCallback(m.Type, visited));
+    }
+
+    private bool UnionContainsSwiftCallback(string unionFullName, HashSet<string> visited)
+    {
+        if (!visited.Add("U:" + unionFullName)) return false;
+        if (!_unions.TryGetValue(unionFullName, out var union)) return false;
+        return union.Variants.Any(v => v.PayloadType is not null && TypeContainsSwiftCallback(v.PayloadType, visited));
+    }
+
+    private bool TypeContainsSwiftCallback(TypeRef type, HashSet<string> visited) => type.Kind switch
+    {
+        SwiftTypeKind.Delegate or SwiftTypeKind.CallbackInterface => true,
+        SwiftTypeKind.Optional or SwiftTypeKind.List or SwiftTypeKind.Set =>
+            type.ElementType is not null && TypeContainsSwiftCallback(type.ElementType, visited),
+        SwiftTypeKind.Dictionary =>
+            (type.KeyType is not null && TypeContainsSwiftCallback(type.KeyType, visited))
+            || (type.ValueType is not null && TypeContainsSwiftCallback(type.ValueType, visited)),
+        SwiftTypeKind.Dto => DtoContainsSwiftCallback(type.CSharpFullName, visited),
+        SwiftTypeKind.Union => UnionContainsSwiftCallback(type.CSharpFullName, visited),
+        _ => false
+    };
 }

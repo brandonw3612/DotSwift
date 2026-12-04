@@ -39,7 +39,8 @@ internal static class CSharpTypeFormatter
             ? "global::System.ReadOnlyMemory<byte>"
             : "byte[]",
         SwiftTypeKind.CancellationToken => "global::System.Threading.CancellationToken",
-        SwiftTypeKind.Enum or SwiftTypeKind.Dto or SwiftTypeKind.Union or SwiftTypeKind.Object => type.CSharpFullName,
+        SwiftTypeKind.Enum or SwiftTypeKind.Dto or SwiftTypeKind.Union or SwiftTypeKind.Object
+            or SwiftTypeKind.Delegate or SwiftTypeKind.CallbackInterface => type.CSharpFullName,
         SwiftTypeKind.Optional => $"{FormatManagedType(type.ElementType!)}?",
         SwiftTypeKind.List => type.ListKind == CSharpListKind.Array
             ? $"{FormatManagedType(type.ElementType!)}[]"
@@ -47,6 +48,17 @@ internal static class CSharpTypeFormatter
         SwiftTypeKind.Set => $"HashSet<{FormatManagedType(type.ElementType!)}>",
         SwiftTypeKind.Dictionary => $"Dictionary<{FormatManagedType(type.KeyType!)}, {FormatManagedType(type.ValueType!)}>",
         _ => type.CSharpFullName
+    };
+
+    /// <summary>
+    /// Formats <paramref name="type"/> preserving exact declared .NET interface collection types
+    /// (such as <c>IReadOnlyList&lt;T&gt;</c>) required for invariant generic type arguments like <c>Task&lt;T&gt;</c>.
+    /// </summary>
+    public static string FormatExactCSharpType(TypeRef type) => type.Kind switch
+    {
+        SwiftTypeKind.Optional => $"{FormatExactCSharpType(type.ElementType!)}?",
+        SwiftTypeKind.List or SwiftTypeKind.Set or SwiftTypeKind.Dictionary => type.CSharpFullName,
+        _ => FormatManagedType(type)
     };
 
     /// <summary>
@@ -70,6 +82,10 @@ internal static class CSharpTypeFormatter
         SwiftTypeKind.String => "byte*",
         SwiftTypeKind.Bool => "byte",
         SwiftTypeKind.Object => "nint",
+        SwiftTypeKind.Delegate => type.DelegateIsAsync
+            ? "global::DotSwift.Runtime.DotSwiftAsyncCallback"
+            : "global::DotSwift.Runtime.DotSwiftSyncCallback",
+        SwiftTypeKind.CallbackInterface => "global::DotSwift.Runtime.DotSwiftCallbackInterface",
         _ => ToPrimitiveType(type.Kind)
     };
 

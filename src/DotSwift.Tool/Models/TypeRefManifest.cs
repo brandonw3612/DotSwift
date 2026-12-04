@@ -35,6 +35,22 @@ public sealed class TypeRefManifest
     [JsonPropertyName("valueType")]
     public TypeRefManifest? ValueType { get; set; }
 
+    /// <summary>Gets or sets a value indicating whether a <c>Delegate</c> type is asynchronous.</summary>
+    [JsonPropertyName("isAsync")]
+    public bool IsAsync { get; set; }
+
+    /// <summary>Gets or sets a value indicating whether an asynchronous <c>Delegate</c> accepts a <c>CancellationToken</c>.</summary>
+    [JsonPropertyName("hasCancellationToken")]
+    public bool HasCancellationToken { get; set; }
+
+    /// <summary>Gets or sets the unwrapped return type when <see cref="Kind"/> is <c>"Delegate"</c>.</summary>
+    [JsonPropertyName("returnType")]
+    public TypeRefManifest? ReturnType { get; set; }
+
+    /// <summary>Gets or sets the parameter list when <see cref="Kind"/> is <c>"Delegate"</c>.</summary>
+    [JsonPropertyName("parameters")]
+    public List<ExportedParameterManifest>? Parameters { get; set; }
+
     /// <summary>
     /// Gets a value indicating whether values of this type cross the C ABI serialized in a binary wire buffer
     /// rather than as a direct scalar C parameter or return value.

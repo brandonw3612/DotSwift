@@ -6,6 +6,9 @@
   <a href="https://github.com/brandonw3612/DotSwift/blob/main/LICENSE">
     <img alt="GitHub" src="https://img.shields.io/github/license/brandonw3612/DotSwift">
   </a>
+  <a href="https://www.nuget.org/packages/DotSwift">
+    <img alt="NuGet Package" src="https://img.shields.io/nuget/v/DotSwift">
+  </a>
 </h1>
 
 **DotSwift** is a zero-boilerplate Swift interop toolchain for **.NET 8+ NativeAOT** backends and **Swift / SwiftUI** frontends.
@@ -171,6 +174,7 @@ Export existing .NET types without modifying your business libraries (`using Dot
 | --- | --- | --- | --- |
 | `[SwiftStatic(typeof(T))]` | Assembly, Class | `Name`, `Include`, `Exclude` | Exports public static methods of `T` as a Swift enum namespace. |
 | `[SwiftObject(typeof(T))]` | Assembly, Class | `Name`, `Include`, `Exclude`, `DisposeOnDeinit` | Exports a class, abstract class, or interface as a stateful Swift reference type backed by a `GCHandle`. |
+| `[SwiftProtocol(typeof(T))]` | Assembly, Class, Interface | `Name` | Exports a .NET interface as a reverse Swift `protocol` that Swift `class`, `actor`, or `struct` types can implement and pass back into .NET (also supports parameterless `[SwiftProtocol]` directly on an interface). |
 | `[SwiftUnion(typeof(TBase), typeof(V1), ...)]` | Assembly, Class, Interface | `Name` | Exports a closed polymorphic DTO hierarchy as a Swift associated-value `enum`. |
 | `[SwiftExport]` | `public static` Class or Method | `Name`, `EntryPoint`, `NoThrow` | Directly exports a static class or individual static method from the Bridge project. |
 | `[SwiftIgnore]` | Property, Field, Constructor, Method | — | Excludes a member from Swift code generation and binary serialization (`[JsonIgnore]` is also honored). |
@@ -202,6 +206,8 @@ All complex types are marshaled across a zero-reflection, NativeAOT-safe little-
 | `HashSet<T>`, `IReadOnlySet<T>` | `Set<T>` | Unordered unique set |
 | `Dictionary<K, V>`, `IDictionary<K, V>`, `IReadOnlyDictionary<K, V>` | `[K: V]` | Key-value map |
 | `record`, `class`, `struct` DTOs | `public struct` | Supports closed generic DTOs (e.g. `PagedResult<Album>` → `PagedResultOfAlbum`) and automatic SwiftUI `Identifiable` synthesis when an `id` field is present |
+| `Action<...>`, `Func<...>`, custom `delegate` | `@escaping @Sendable (...) [async] throws -> R` | Sync & async (`Task`/`ValueTask`) Swift closures passed to .NET with ARC lifetime management, `CancellationToken` bridging, and `DotSwiftException` error propagation |
+| `[SwiftProtocol]` interface | `public protocol` (`any Protocol`) | Reverse interface implemented by Swift `class`, `actor`, or `struct` types and invoked from .NET |
 
 ---
 
@@ -234,6 +240,17 @@ Non-invasively expose stateful .NET classes, abstract base classes, and interfac
 - **`CancellationToken`** bridges automatically via Swift's `withTaskCancellationHandler` — cancelling a Swift `Task` triggers the underlying .NET `CancellationTokenSource` and maps `OperationCanceledException` to Swift `CancellationError`.
 - **`IAsyncEnumerable<T>`** bridges to Swift `AsyncThrowingStream<T, Error>`. Breaking out of a `for try await` loop early or cancelling the consuming task automatically cancels the .NET enumerator.
 - All generated Swift types and concurrency boxes compile cleanly under **Swift 5/6 strict concurrency checking (`-strict-concurrency=complete`)**.
+
+---
+
+### Swift Callbacks & Reverse Interfaces (Protocols)
+
+Pass Swift closures and Swift-implemented protocols back into .NET with full Swift 6 strict-concurrency and NativeAOT safety:
+
+- **Sync & escaping delegates (`Action<...>`, `Func<...>`, custom `delegate`)**: Swift closures can be invoked immediately or stored by .NET and called from background threads. ARC lifetimes are managed automatically via finalizer-backed `DotSwiftCallbackHandle` release trampolines.
+- **Return values & Swift error propagation**: Values returned from Swift closures are marshaled via the binary wire protocol; thrown Swift `Error`s propagate to .NET as `DotSwiftException` (`CancellationError` maps to `OperationCanceledException`).
+- **Async callbacks (`Func<..., Task<R>>` / `ValueTask<R>`)**: Swift `async throws` closures bridge to .NET `Task`/`ValueTask`, with `.NET CancellationToken` automatically cancelling the underlying Swift `Task`.
+- **Reverse interfaces (`[assembly: SwiftProtocol(typeof(IMyInterface))]` or `[SwiftProtocol]`)**: Generates a pure Swift `protocol` (supporting `class`, `actor`, and `struct` conformances, protocol refinement, readable/writable properties, sync/async methods with cancellation, and `IDisposable`) backed by a generated NativeAOT C# proxy class.
 
 ---
 
@@ -312,6 +329,7 @@ Same-platform architecture slices are merged automatically with `lipo`, adjacent
 | `DSW004` | Multiple exported .NET types map to the same Swift type name (use `Name = "..."` to disambiguate). |
 | `DSW005` | Parameter uses an unsupported `ref` or `out` modifier (only by-value and `in` parameters are supported). |
 | `DSW006` | Invalid `[SwiftUnion]` / `[JsonDerivedType]` definition (invalid base type, empty variants, or abstract/unrelated variant). |
+| `DSW007` | Invalid `[SwiftProtocol]` reverse-interface definition (non-interface target, conflict with `[SwiftObject]`, or unsupported interface member). |
 | `DSW100` | NativeAOT is not enabled on the Bridge project (missing `<PublishAot>true</PublishAot>` in `.csproj`). |
 | `DSW101` | `Microsoft.DotNet.ILCompiler` targets were not imported during restore (ensure `<PublishAot>true</PublishAot>` is set in `.csproj` and run `dotnet restore`). |
 

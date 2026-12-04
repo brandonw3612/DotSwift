@@ -100,7 +100,10 @@ internal static class SwiftFormatting
     /// <returns>The formatted Swift parameter declaration.</returns>
     public static string FormatParameter(ExportedParameterManifest parameter, bool includeDefaultValue = true)
     {
-        string declaration = $"{EscapeIdentifier(parameter.Name)}: {ToSwiftType(parameter.Type)}";
+        string typeSyntax = parameter.Type.Kind == "Delegate"
+            ? $"@escaping {ToSwiftType(parameter.Type)}"
+            : ToSwiftType(parameter.Type);
+        string declaration = $"{EscapeIdentifier(parameter.Name)}: {typeSyntax}";
         return includeDefaultValue && !string.IsNullOrWhiteSpace(parameter.DefaultValue)
             ? $"{declaration} = {parameter.DefaultValue}"
             : declaration;
@@ -170,16 +173,34 @@ internal static class SwiftFormatting
     /// <returns>The Swift type syntax.</returns>
     public static string ToSwiftType(TypeRefManifest type) => type.Kind switch
     {
-        "Optional" => type.ElementType!.Kind == "Object" && type.ElementType.IsInterface
+        "Optional" => NeedsOptionalParens(type.ElementType!)
             ? $"({ToSwiftType(type.ElementType!)})?"
             : $"{ToSwiftType(type.ElementType!)}?",
         "List" => $"[{ToSwiftType(type.ElementType!)}]",
         "Set" => $"Set<{ToSwiftType(type.ElementType!)}>",
         "Dictionary" => $"[{ToSwiftType(type.KeyType!)}: {ToSwiftType(type.ValueType!)}]",
         "Object" when type.IsInterface => $"any {EscapeIdentifier(type.Name!)}",
+        "CallbackInterface" => $"any {EscapeIdentifier(type.Name!)}",
+        "Delegate" => FormatDelegateType(type),
         "Enum" or "Dto" or "Union" or "Object" => EscapeIdentifier(type.Name!),
         _ => ToPrimitiveSwiftType(type.Kind)
     };
+
+    private static bool NeedsOptionalParens(TypeRefManifest elementType)
+        => (elementType.Kind == "Object" && elementType.IsInterface)
+           || elementType.Kind is "CallbackInterface" or "Delegate";
+
+    private static string FormatDelegateType(TypeRefManifest delegateType)
+    {
+        string paramTypes = delegateType.Parameters is { Count: > 0 }
+            ? string.Join(", ", delegateType.Parameters.Select(p => ToSwiftType(p.Type)))
+            : string.Empty;
+        string asyncClause = delegateType.IsAsync ? " async" : string.Empty;
+        string returnType = delegateType.ReturnType is null || delegateType.ReturnType.Kind == "Void"
+            ? "Void"
+            : ToSwiftType(delegateType.ReturnType);
+        return $"@Sendable ({paramTypes}){asyncClause} throws -> {returnType}";
+    }
 
     /// <summary>
     /// Maps a primitive or built-in DotSwift kind string to its Swift Standard Library or Foundation type name.

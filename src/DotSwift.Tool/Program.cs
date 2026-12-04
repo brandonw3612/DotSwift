@@ -25,7 +25,7 @@ try
     {
         case "generate":
             SwiftPackageGenerator.GenerateBindings(moduleName, manifest, outputDir, macOSMinVersion, iOSMinVersion);
-            Console.WriteLine($"[DotSwift] Generated C header and Swift bindings for '{moduleName}' ({manifest.Methods.Count} methods, {manifest.Objects.Count} objects, {manifest.Dtos.Count} DTOs, {manifest.Unions.Count} unions, {manifest.Enums.Count} enums).");
+            Console.WriteLine($"[DotSwift] Generated C header and Swift bindings for '{moduleName}' ({manifest.Methods.Count} methods, {manifest.Objects.Count} objects, {manifest.CallbackInterfaces.Count} callbacks, {manifest.Dtos.Count} DTOs, {manifest.Unions.Count} unions, {manifest.Enums.Count} enums).");
             return 0;
 
         case "package":

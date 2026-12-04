@@ -11,6 +11,27 @@ namespace DotSwift.Generator.Analysis;
 /// </summary>
 internal static class SymbolMetadata
 {
+    private static readonly SymbolDisplayFormat ExactCSharpTypeFormat =
+        SymbolDisplayFormat.FullyQualifiedFormat.AddMiscellaneousOptions(
+            SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier);
+
+    /// <summary>
+    /// Formats <paramref name="type"/> as a fully qualified C# type syntax preserving nullable reference type
+    /// annotations (including nested generic type arguments), suitable for explicit interface implementations.
+    /// </summary>
+    /// <param name="type">The Roslyn type symbol to format.</param>
+    /// <returns>The exact C# type syntax string.</returns>
+    public static string FormatExactCSharpType(ITypeSymbol type)
+        => type.ToDisplayString(ExactCSharpTypeFormat);
+
+    /// <summary>
+    /// Returns <paramref name="preferred"/> when it refers to a syntax location in source;
+    /// otherwise falls back to <paramref name="fallback"/> (preventing referenced-assembly metadata locations
+    /// from hiding source-level attribute diagnostics).
+    /// </summary>
+    public static Location? PickSourceLocation(Location? preferred, Location? fallback)
+        => preferred is { IsInSource: true } ? preferred : fallback;
+
     /// <summary>
     /// Returns the <c>[SwiftExport]</c> attribute applied to <paramref name="symbol"/>, if present.
     /// </summary>
@@ -309,6 +330,13 @@ internal static class SymbolMetadata
     /// otherwise, <see langword="false"/>.
     /// </returns>
     public static bool TryUnwrapAsyncReturnType(ITypeSymbol returnType, out ITypeSymbol? resultType)
+        => TryUnwrapAsyncReturnType(returnType, out resultType, out _);
+
+    /// <summary>
+    /// Checks whether <paramref name="returnType"/> is <c>Task</c>, <c>Task&lt;T&gt;</c>,
+    /// <c>ValueTask</c>, or <c>ValueTask&lt;T&gt;</c>, extracting its inner result type and whether it is a <c>ValueTask</c>.
+    /// </summary>
+    public static bool TryUnwrapAsyncReturnType(ITypeSymbol returnType, out ITypeSymbol? resultType, out bool isValueTask)
     {
         if (returnType is INamedTypeSymbol namedType)
         {
@@ -316,6 +344,7 @@ internal static class SymbolMetadata
             if (definitionName is WellKnownTypes.Task or WellKnownTypes.ValueTask)
             {
                 resultType = null;
+                isValueTask = definitionName == WellKnownTypes.ValueTask;
                 return true;
             }
 
@@ -323,11 +352,13 @@ internal static class SymbolMetadata
                 && namedType.TypeArguments.Length == 1)
             {
                 resultType = namedType.TypeArguments[0];
+                isValueTask = definitionName == WellKnownTypes.GenericValueTask;
                 return true;
             }
         }
 
         resultType = null;
+        isValueTask = false;
         return false;
     }
 

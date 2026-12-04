@@ -15,6 +15,9 @@ internal static class WellKnownTypes
     /// <summary>Fully qualified name of <c>DotSwift.Attributes.SwiftObjectAttribute</c>.</summary>
     public const string SwiftObjectAttribute = "DotSwift.Attributes.SwiftObjectAttribute";
 
+    /// <summary>Fully qualified name of <c>DotSwift.Attributes.SwiftProtocolAttribute</c>.</summary>
+    public const string SwiftProtocolAttribute = "DotSwift.Attributes.SwiftProtocolAttribute";
+
     /// <summary>Fully qualified name of <c>DotSwift.Attributes.SwiftUnionAttribute</c>.</summary>
     public const string SwiftUnionAttribute = "DotSwift.Attributes.SwiftUnionAttribute";
 

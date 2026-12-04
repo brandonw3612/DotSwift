@@ -565,20 +565,18 @@ internal static class ObjectHierarchyAnalyzer
                     || property.DeclaredAccessibility != Accessibility.Public
                 )
                     continue;
-                if (property.GetMethod is null
-                    || property.GetMethod.DeclaredAccessibility != Accessibility.Public
-                )
-                    continue;
+                bool hasPublicGetter = property.GetMethod is not null
+                                       && property.GetMethod.DeclaredAccessibility == Accessibility.Public;
+                bool hasPublicSetter = property.SetMethod is not null
+                                       && property.SetMethod.DeclaredAccessibility == Accessibility.Public
+                                       && !property.SetMethod.IsInitOnly;
+                if (!hasPublicGetter && !hasPublicSetter) continue;
                 if (SymbolMetadata.HasIgnoreAttribute(property)) continue;
                 if (includedNames is not null && !includedNames.Contains(property.Name)) continue;
                 if (excludedNames is not null && excludedNames.Contains(property.Name)) continue;
                 if (!seenNames.Add(property.Name)) continue;
 
-                bool hasPublicSetter = property.SetMethod is not null
-                                       && property.SetMethod.DeclaredAccessibility == Accessibility.Public
-                                       && !property.SetMethod.IsInitOnly;
-
-                bool omitGetter = false;
+                bool omitGetter = !hasPublicGetter;
                 if (inherited.ClassPropertyHasSetter.TryGetValue(property.Name, out bool baseHasSetter))
                 {
                     if (!hasPublicSetter || baseHasSetter) continue;
@@ -604,6 +602,19 @@ internal static class ObjectHierarchyAnalyzer
                     out var propertyType
                 ))
                     continue;
+
+                if (!omitGetter && hasPublicSetter)
+                {
+                    if (!registry.TryResolve(
+                        property.Type,
+                        allowVoid: false,
+                        requireConstructible: false,
+                        property.Locations.FirstOrDefault(),
+                        $"{spec.TargetType.Name}.{property.Name}",
+                        out _
+                    ))
+                        continue;
+                }
 
                 string propertySnakeName = SwiftNaming.ToSnakeCase(property.Name);
                 string getterEntryPoint = omitGetter

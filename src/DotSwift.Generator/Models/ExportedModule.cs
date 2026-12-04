@@ -17,6 +17,9 @@ internal sealed record ExportedModule
     /// <summary>Gets the C ABI entry point name for releasing native <c>DotSwiftBuffer</c> payloads.</summary>
     public string FreeBufferEntryPoint => $"{SymbolPrefix}_free_buffer";
 
+    /// <summary>Gets the C ABI entry point name for allocating native <c>DotSwiftBuffer</c> payloads from Swift callbacks.</summary>
+    public string AllocBufferEntryPoint => $"{SymbolPrefix}_alloc_buffer";
+
     /// <summary>Gets the C ABI entry point name for allocating a cancellation token source handle.</summary>
     public string CancelCreateEntryPoint => $"{SymbolPrefix}_cancel_create";
 
@@ -38,6 +41,9 @@ internal sealed record ExportedModule
     /// <summary>Gets all exported stateful objects and protocols.</summary>
     public EquatableArray<ExportedObject> Objects { get; }
 
+    /// <summary>Gets all exported <c>[SwiftProtocol]</c> reverse interfaces implemented by Swift types.</summary>
+    public EquatableArray<ExportedCallbackInterface> CallbackInterfaces { get; }
+
     /// <summary>Gets all top-level exported static methods.</summary>
     public EquatableArray<ExportedMethod> Methods { get; }
 
@@ -58,16 +64,14 @@ internal sealed record ExportedModule
             o.InstanceMethods.Any(m => (m.IsAsync || m.IsStream) && m.HasCancellationToken)
             || o.StaticMethods.Any(m => (m.IsAsync || m.IsStream) && m.HasCancellationToken));
 
+    /// <summary>Gets a value indicating whether any exported signature uses a Swift delegate or reverse callback interface.</summary>
+    public bool HasAnyCallbacks =>
+        CallbackInterfaces.Length > 0
+        || ContainsAnyTypeMatching(t => t.Kind is SwiftTypeKind.Delegate or SwiftTypeKind.CallbackInterface);
+
     /// <summary>
     /// Initializes a new instance of the <see cref="ExportedModule"/> record.
     /// </summary>
-    /// <param name="assemblyName">The .NET assembly name.</param>
-    /// <param name="symbolPrefix">The snake_case C ABI symbol prefix.</param>
-    /// <param name="enums">All exported enums.</param>
-    /// <param name="dtos">All exported DTOs.</param>
-    /// <param name="unions">All exported polymorphic unions.</param>
-    /// <param name="objects">All exported stateful objects and protocols.</param>
-    /// <param name="methods">All top-level exported static methods.</param>
     public ExportedModule(
         string assemblyName,
         string symbolPrefix,
@@ -75,6 +79,7 @@ internal sealed record ExportedModule
         EquatableArray<ExportedDto> dtos,
         EquatableArray<ExportedUnion> unions,
         EquatableArray<ExportedObject> objects,
+        EquatableArray<ExportedCallbackInterface> callbackInterfaces,
         EquatableArray<ExportedMethod> methods)
     {
         AssemblyName = assemblyName;
@@ -83,6 +88,98 @@ internal sealed record ExportedModule
         Dtos = dtos;
         Unions = unions;
         Objects = objects;
+        CallbackInterfaces = callbackInterfaces;
         Methods = methods;
+    }
+
+    private bool ContainsAnyTypeMatching(Func<TypeRef, bool> predicate)
+    {
+        foreach (var method in Methods)
+        {
+            if (MatchesRecursive(method.ReturnType, predicate)) return true;
+            foreach (var p in method.Parameters)
+            {
+                if (MatchesRecursive(p.Type, predicate)) return true;
+            }
+        }
+
+        foreach (var obj in Objects)
+        {
+            foreach (var ctor in obj.Constructors)
+            {
+                foreach (var p in ctor.Parameters)
+                {
+                    if (MatchesRecursive(p.Type, predicate)) return true;
+                }
+            }
+            foreach (var prop in obj.Properties)
+            {
+                if (MatchesRecursive(prop.Type, predicate)) return true;
+            }
+            foreach (var method in obj.InstanceMethods)
+            {
+                if (MatchesRecursive(method.ReturnType, predicate)) return true;
+                foreach (var p in method.Parameters)
+                {
+                    if (MatchesRecursive(p.Type, predicate)) return true;
+                }
+            }
+            foreach (var method in obj.StaticMethods)
+            {
+                if (MatchesRecursive(method.ReturnType, predicate)) return true;
+                foreach (var p in method.Parameters)
+                {
+                    if (MatchesRecursive(p.Type, predicate)) return true;
+                }
+            }
+        }
+
+        foreach (var dto in Dtos)
+        {
+            foreach (var member in dto.Members)
+            {
+                if (MatchesRecursive(member.Type, predicate)) return true;
+            }
+        }
+
+        foreach (var union in Unions)
+        {
+            foreach (var variant in union.Variants)
+            {
+                if (variant.PayloadType is not null && MatchesRecursive(variant.PayloadType, predicate)) return true;
+            }
+        }
+
+        foreach (var cb in CallbackInterfaces)
+        {
+            foreach (var prop in cb.Properties)
+            {
+                if (MatchesRecursive(prop.Type, predicate)) return true;
+            }
+            foreach (var method in cb.Methods)
+            {
+                if (MatchesRecursive(method.ReturnType, predicate)) return true;
+                foreach (var p in method.Parameters)
+                {
+                    if (MatchesRecursive(p.Type, predicate)) return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static bool MatchesRecursive(TypeRef type, Func<TypeRef, bool> predicate)
+    {
+        if (predicate(type)) return true;
+        if (type.ElementType is not null && MatchesRecursive(type.ElementType, predicate)) return true;
+        if (type.KeyType is not null && MatchesRecursive(type.KeyType, predicate)) return true;
+        if (type.ValueType is not null && MatchesRecursive(type.ValueType, predicate)) return true;
+        if (type.DelegateReturnType is not null && MatchesRecursive(type.DelegateReturnType, predicate)) return true;
+        foreach (var p in type.DelegateParameters)
+        {
+            if (MatchesRecursive(p.Type, predicate)) return true;
+        }
+        return false;
     }
 }

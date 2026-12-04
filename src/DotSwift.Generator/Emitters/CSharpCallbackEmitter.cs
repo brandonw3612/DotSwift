@@ -1,0 +1,471 @@
+using System.Text;
+using DotSwift.Generator.Models;
+
+namespace DotSwift.Generator.Emitters;
+
+/// <summary>
+/// Emits C# NativeAOT bridge code for wrapping Swift closure callbacks into .NET delegates
+/// (sync &amp; async, <c>Task</c>/<c>ValueTask</c>, with <c>CancellationToken</c> bridging)
+/// and for generating sealed C# proxy classes implementing <c>[SwiftProtocol]</c> reverse interfaces.
+/// </summary>
+internal static class CSharpCallbackEmitter
+{
+    /// <summary>
+    /// Emits C# statements that wrap a blittable <c>DotSwiftSyncCallback</c> or <c>DotSwiftAsyncCallback</c>
+    /// expression into a managed .NET delegate bound to local variable <paramref name="targetVariable"/>.
+    /// </summary>
+    public static void EmitWrapDelegate(
+        StringBuilder sb,
+        TypeRef delegateType,
+        string rawStructExpr,
+        string targetVariable,
+        string indent,
+        Dictionary<string, string> codecIdsByFullName,
+        Dictionary<string, string> callbackProxyNamesByFullName,
+        ref int tempId)
+    {
+        string rawVar = $"__cbRaw_{tempId++}";
+        string handleVar = $"__cbHandle_{tempId++}";
+        string invokeVar = $"__cbInvoke_{tempId++}";
+        string rawStructType = delegateType.DelegateIsAsync
+            ? "global::DotSwift.Runtime.DotSwiftAsyncCallback"
+            : "global::DotSwift.Runtime.DotSwiftSyncCallback";
+
+        sb.AppendLine($"{indent}{rawStructType} {rawVar} = {rawStructExpr};");
+        sb.AppendLine($"{indent}var {handleVar} = new global::DotSwift.Runtime.DotSwiftCallbackHandle({rawVar}.Context, {rawVar}.Release);");
+        sb.AppendLine($"{indent}nint {invokeVar} = {rawVar}.Invoke;");
+
+        string? cancelVar = null;
+        string? releaseTaskVar = null;
+        if (delegateType.DelegateIsAsync)
+        {
+            cancelVar = $"__cbCancel_{tempId++}";
+            releaseTaskVar = $"__cbRelTask_{tempId++}";
+            sb.AppendLine($"{indent}nint {cancelVar} = {rawVar}.CancelTask;");
+            sb.AppendLine($"{indent}nint {releaseTaskVar} = {rawVar}.ReleaseTask;");
+        }
+
+        // Build lambda parameter list
+        var lambdaParams = new List<string>(delegateType.DelegateParameters.Length);
+        var paramVars = new List<string>(delegateType.DelegateParameters.Length);
+        string? ctParamVar = null;
+        bool hasAnyInParam = delegateType.DelegateParameters.Any(p => p.IsInParameter);
+
+        for (int i = 0; i < delegateType.DelegateParameters.Length; i++)
+        {
+            var p = delegateType.DelegateParameters[i];
+            string pVar = $"__cp_{tempId++}";
+            paramVars.Add(pVar);
+            if (p.Type.Kind == SwiftTypeKind.CancellationToken)
+            {
+                ctParamVar ??= pVar;
+            }
+
+            if (hasAnyInParam)
+            {
+                string prefix = p.IsInParameter ? "in " : string.Empty;
+                lambdaParams.Add($"{prefix}{CSharpTypeFormatter.FormatExactCSharpType(p.Type)} {pVar}");
+            }
+            else
+            {
+                lambdaParams.Add(pVar);
+            }
+        }
+
+        sb.AppendLine($"{indent}{delegateType.CSharpFullName} {targetVariable} = ({string.Join(", ", lambdaParams)}) =>");
+        sb.AppendLine($"{indent}{{");
+
+        string bodyIndent = indent + "    ";
+        var nonCtParams = new List<(TypeRef Type, string VarName)>();
+        for (int i = 0; i < delegateType.DelegateParameters.Length; i++)
+        {
+            var p = delegateType.DelegateParameters[i];
+            if (p.Type.Kind != SwiftTypeKind.CancellationToken)
+            {
+                nonCtParams.Add((p.Type, paramVars[i]));
+            }
+        }
+
+        var returnType = delegateType.DelegateReturnType!;
+        bool isVoid = returnType.Kind == SwiftTypeKind.Void;
+
+        if (delegateType.DelegateIsAsync)
+        {
+            EmitAsyncInvocationBody(
+                sb,
+                handleVar,
+                invokeVar,
+                cancelVar!,
+                releaseTaskVar!,
+                methodId: null,
+                nonCtParams,
+                ctParamVar ?? "default(global::System.Threading.CancellationToken)",
+                returnType,
+                exactUnwrappedReturnType: isVoid ? "void" : CSharpTypeFormatter.FormatExactCSharpType(returnType),
+                isValueTask: delegateType.DelegateIsValueTask,
+                bodyIndent,
+                codecIdsByFullName,
+                callbackProxyNamesByFullName,
+                ref tempId);
+        }
+        else
+        {
+            EmitSyncInvocationBody(
+                sb,
+                handleVar,
+                invokeVar,
+                methodId: null,
+                nonCtParams,
+                returnType,
+                bodyIndent,
+                codecIdsByFullName,
+                callbackProxyNamesByFullName,
+                ref tempId);
+        }
+
+        sb.AppendLine($"{indent}}};");
+    }
+
+    /// <summary>
+    /// Emits a sealed C# proxy class implementing a <c>[SwiftProtocol]</c> reverse interface
+    /// and forwarding all properties, synchronous methods, asynchronous methods, and <see cref="IDisposable.Dispose"/>
+    /// across the C ABI back to the Swift implementation.
+    /// </summary>
+    public static void EmitCallbackInterfaceProxy(
+        StringBuilder sb,
+        ExportedCallbackInterface callbackInterface,
+        Dictionary<string, string> codecIdsByFullName,
+        Dictionary<string, string> callbackProxyNamesByFullName,
+        ref int tempId)
+    {
+        sb.AppendLine($"internal sealed unsafe class {callbackInterface.ProxyClassName} : {callbackInterface.CSharpFullName}");
+        sb.AppendLine("{");
+        sb.AppendLine("    private readonly global::DotSwift.Runtime.DotSwiftCallbackHandle _handle;");
+        sb.AppendLine("    private readonly nint _invokeSync;");
+        sb.AppendLine("    private readonly nint _invokeAsync;");
+        sb.AppendLine("    private readonly nint _cancelTask;");
+        sb.AppendLine("    private readonly nint _releaseTask;");
+        sb.AppendLine();
+        sb.AppendLine($"    public {callbackInterface.ProxyClassName}(global::DotSwift.Runtime.DotSwiftCallbackInterface raw)");
+        sb.AppendLine("    {");
+        sb.AppendLine("        _handle = new global::DotSwift.Runtime.DotSwiftCallbackHandle(raw.Context, raw.Release);");
+        sb.AppendLine("        _invokeSync = raw.InvokeSync;");
+        sb.AppendLine("        _invokeAsync = raw.InvokeAsync;");
+        sb.AppendLine("        _cancelTask = raw.CancelTask;");
+        sb.AppendLine("        _releaseTask = raw.ReleaseTask;");
+        sb.AppendLine("    }");
+
+        foreach (var property in callbackInterface.Properties)
+        {
+            sb.AppendLine();
+            sb.AppendLine($"    {property.ExactCSharpType} {property.DeclaringInterfaceFullName}.{property.CSharpName}");
+            sb.AppendLine("    {");
+            if (property.GetterMethodId.HasValue)
+            {
+                sb.AppendLine("        get");
+                sb.AppendLine("        {");
+                EmitSyncInvocationBody(
+                    sb,
+                    "_handle",
+                    "_invokeSync",
+                    methodId: property.GetterMethodId.Value,
+                    nonCtParams: [],
+                    returnType: property.Type,
+                    indent: "            ",
+                    codecIdsByFullName,
+                    callbackProxyNamesByFullName,
+                    ref tempId);
+                sb.AppendLine("        }");
+            }
+            if (property.SetterMethodId.HasValue)
+            {
+                sb.AppendLine("        set");
+                sb.AppendLine("        {");
+                EmitSyncInvocationBody(
+                    sb,
+                    "_handle",
+                    "_invokeSync",
+                    methodId: property.SetterMethodId.Value,
+                    nonCtParams: [(property.Type, "value")],
+                    returnType: new TypeRef(SwiftTypeKind.Void, "void", isValueType: true),
+                    indent: "            ",
+                    codecIdsByFullName,
+                    callbackProxyNamesByFullName,
+                    ref tempId);
+                sb.AppendLine("        }");
+            }
+            sb.AppendLine("    }");
+        }
+
+        foreach (var method in callbackInterface.Methods)
+        {
+            sb.AppendLine();
+            var paramDecls = new List<string>(method.Parameters.Length);
+            var nonCtParams = new List<(TypeRef Type, string VarName)>();
+            string? ctParamVar = null;
+
+            foreach (var param in method.Parameters)
+            {
+                string escapedName = CSharpTypeFormatter.EscapeIdentifier(param.Name);
+                string inPrefix = param.IsInParameter ? "in " : string.Empty;
+                paramDecls.Add($"{inPrefix}{param.ExactCSharpType} {escapedName}");
+
+                if (param.Type.Kind == SwiftTypeKind.CancellationToken)
+                {
+                    ctParamVar ??= escapedName;
+                }
+                else
+                {
+                    nonCtParams.Add((param.Type, escapedName));
+                }
+            }
+
+            sb.AppendLine($"    {method.ExactCSharpReturnType} {method.DeclaringInterfaceFullName}.{method.CSharpName}({string.Join(", ", paramDecls)})");
+            sb.AppendLine("    {");
+            if (method.IsAsync)
+            {
+                string unwrappedReturn = method.ReturnType.Kind == SwiftTypeKind.Void
+                    ? "void"
+                    : ExtractGenericTaskArgument(method.ExactCSharpReturnType) ?? CSharpTypeFormatter.FormatExactCSharpType(method.ReturnType);
+                EmitAsyncInvocationBody(
+                    sb,
+                    "_handle",
+                    "_invokeAsync",
+                    "_cancelTask",
+                    "_releaseTask",
+                    methodId: method.MethodId,
+                    nonCtParams,
+                    ctParamVar ?? "default(global::System.Threading.CancellationToken)",
+                    method.ReturnType,
+                    unwrappedReturn,
+                    method.IsValueTask,
+                    indent: "        ",
+                    codecIdsByFullName,
+                    callbackProxyNamesByFullName,
+                    ref tempId);
+            }
+            else
+            {
+                EmitSyncInvocationBody(
+                    sb,
+                    "_handle",
+                    "_invokeSync",
+                    methodId: method.MethodId,
+                    nonCtParams,
+                    method.ReturnType,
+                    indent: "        ",
+                    codecIdsByFullName,
+                    callbackProxyNamesByFullName,
+                    ref tempId);
+            }
+            sb.AppendLine("    }");
+        }
+
+        if (callbackInterface.IsDisposable && callbackInterface.DisposeMethodId.HasValue)
+        {
+            sb.AppendLine();
+            sb.AppendLine("    void global::System.IDisposable.Dispose()");
+            sb.AppendLine("    {");
+            EmitSyncInvocationBody(
+                sb,
+                "_handle",
+                "_invokeSync",
+                methodId: callbackInterface.DisposeMethodId.Value,
+                nonCtParams: [],
+                returnType: new TypeRef(SwiftTypeKind.Void, "void", isValueType: true),
+                indent: "        ",
+                codecIdsByFullName,
+                callbackProxyNamesByFullName,
+                ref tempId);
+            sb.AppendLine("    }");
+        }
+
+        sb.AppendLine("}");
+    }
+
+    private static void EmitSyncInvocationBody(
+        StringBuilder sb,
+        string handleVar,
+        string invokeVar,
+        int? methodId,
+        List<(TypeRef Type, string VarName)> nonCtParams,
+        TypeRef returnType,
+        string indent,
+        Dictionary<string, string> codecIdsByFullName,
+        Dictionary<string, string> callbackProxyNamesByFullName,
+        ref int tempId)
+    {
+        string resBufVar = $"__resBuf_{tempId++}";
+        bool hasArgs = nonCtParams.Count > 0;
+        string invokeCall;
+
+        if (hasArgs)
+        {
+            string writerVar = $"__w_{tempId++}";
+            string argsBufVar = $"__argsBuf_{tempId++}";
+            sb.AppendLine($"{indent}var {writerVar} = new global::DotSwift.Wire.DotSwiftWireWriter();");
+            sb.AppendLine($"{indent}global::DotSwift.Wire.DotSwiftBuffer {argsBufVar} = default;");
+            sb.AppendLine($"{indent}try");
+            sb.AppendLine($"{indent}{{");
+            foreach (var (paramType, paramVar) in nonCtParams)
+            {
+                CSharpWireCodecEmitter.EmitWriteValue(sb, paramType, paramVar, writerVar, indent + "    ", codecIdsByFullName, ref tempId);
+            }
+            sb.AppendLine($"{indent}    {argsBufVar} = {writerVar}.DetachBuffer();");
+            sb.AppendLine($"{indent}}}");
+            sb.AppendLine($"{indent}catch");
+            sb.AppendLine($"{indent}{{");
+            sb.AppendLine($"{indent}    {writerVar}.Dispose();");
+            sb.AppendLine($"{indent}    throw;");
+            sb.AppendLine($"{indent}}}");
+
+            invokeCall = methodId.HasValue
+                ? $"global::DotSwift.Runtime.DotSwiftCallbackRuntime.InvokeInterfaceSync({handleVar}, {invokeVar}, {methodId.Value}, {argsBufVar}.Data, {argsBufVar}.Length, out {resBufVar});"
+                : $"global::DotSwift.Runtime.DotSwiftCallbackRuntime.InvokeSync({handleVar}, {invokeVar}, {argsBufVar}.Data, {argsBufVar}.Length, out {resBufVar});";
+
+            sb.AppendLine($"{indent}global::DotSwift.Wire.DotSwiftBuffer {resBufVar} = default;");
+            sb.AppendLine($"{indent}try");
+            sb.AppendLine($"{indent}{{");
+            sb.AppendLine($"{indent}    {invokeCall}");
+            sb.AppendLine($"{indent}}}");
+            sb.AppendLine($"{indent}finally");
+            sb.AppendLine($"{indent}{{");
+            sb.AppendLine($"{indent}    global::DotSwift.Wire.DotSwiftBuffer.Free({argsBufVar});");
+            sb.AppendLine($"{indent}}}");
+        }
+        else
+        {
+            invokeCall = methodId.HasValue
+                ? $"global::DotSwift.Runtime.DotSwiftCallbackRuntime.InvokeInterfaceSync({handleVar}, {invokeVar}, {methodId.Value}, null, 0, out {resBufVar});"
+                : $"global::DotSwift.Runtime.DotSwiftCallbackRuntime.InvokeSync({handleVar}, {invokeVar}, null, 0, out {resBufVar});";
+            sb.AppendLine($"{indent}global::DotSwift.Wire.DotSwiftBuffer {resBufVar} = default;");
+            sb.AppendLine($"{indent}{invokeCall}");
+        }
+
+        if (returnType.Kind == SwiftTypeKind.Void)
+        {
+            sb.AppendLine($"{indent}global::DotSwift.Wire.DotSwiftBuffer.Free({resBufVar});");
+        }
+        else
+        {
+            string readerVar = $"__r_{tempId++}";
+            string retVar = $"__ret_{tempId++}";
+            sb.AppendLine($"{indent}try");
+            sb.AppendLine($"{indent}{{");
+            sb.AppendLine($"{indent}    var {readerVar} = new global::DotSwift.Wire.DotSwiftWireReader({resBufVar}.Data, {resBufVar}.Length);");
+            CSharpWireCodecEmitter.EmitReadValue(sb, returnType, retVar, readerVar, indent + "    ", codecIdsByFullName, callbackProxyNamesByFullName, ref tempId);
+            sb.AppendLine($"{indent}    return {retVar};");
+            sb.AppendLine($"{indent}}}");
+            sb.AppendLine($"{indent}finally");
+            sb.AppendLine($"{indent}{{");
+            sb.AppendLine($"{indent}    global::DotSwift.Wire.DotSwiftBuffer.Free({resBufVar});");
+            sb.AppendLine($"{indent}}}");
+        }
+    }
+
+    private static void EmitAsyncInvocationBody(
+        StringBuilder sb,
+        string handleVar,
+        string invokeVar,
+        string cancelVar,
+        string releaseTaskVar,
+        int? methodId,
+        List<(TypeRef Type, string VarName)> nonCtParams,
+        string ctExpr,
+        TypeRef returnType,
+        string exactUnwrappedReturnType,
+        bool isValueTask,
+        string indent,
+        Dictionary<string, string> codecIdsByFullName,
+        Dictionary<string, string> callbackProxyNamesByFullName,
+        ref int tempId)
+    {
+        bool hasArgs = nonCtParams.Count > 0;
+        bool isVoid = returnType.Kind == SwiftTypeKind.Void;
+        string argsDataExpr = "null";
+        string argsLenExpr = "0";
+        string? argsBufVar = null;
+
+        if (hasArgs)
+        {
+            string writerVar = $"__w_{tempId++}";
+            argsBufVar = $"__argsBuf_{tempId++}";
+            sb.AppendLine($"{indent}var {writerVar} = new global::DotSwift.Wire.DotSwiftWireWriter();");
+            sb.AppendLine($"{indent}global::DotSwift.Wire.DotSwiftBuffer {argsBufVar} = default;");
+            sb.AppendLine($"{indent}try");
+            sb.AppendLine($"{indent}{{");
+            foreach (var (paramType, paramVar) in nonCtParams)
+            {
+                CSharpWireCodecEmitter.EmitWriteValue(sb, paramType, paramVar, writerVar, indent + "    ", codecIdsByFullName, ref tempId);
+            }
+            sb.AppendLine($"{indent}    {argsBufVar} = {writerVar}.DetachBuffer();");
+            sb.AppendLine($"{indent}}}");
+            sb.AppendLine($"{indent}catch");
+            sb.AppendLine($"{indent}{{");
+            sb.AppendLine($"{indent}    {writerVar}.Dispose();");
+            sb.AppendLine($"{indent}    throw;");
+            sb.AppendLine($"{indent}}}");
+
+            argsDataExpr = $"{argsBufVar}.Data";
+            argsLenExpr = $"{argsBufVar}.Length";
+            sb.AppendLine($"{indent}try");
+            sb.AppendLine($"{indent}{{");
+        }
+
+        string callIndent = hasArgs ? indent + "    " : indent;
+        string taskVar = $"__task_{tempId++}";
+
+        if (isVoid)
+        {
+            string callExpr = methodId.HasValue
+                ? $"global::DotSwift.Runtime.DotSwiftCallbackRuntime.InvokeInterfaceAsyncVoid({handleVar}, {invokeVar}, {cancelVar}, {releaseTaskVar}, {methodId.Value}, {argsDataExpr}, {argsLenExpr}, {ctExpr})"
+                : $"global::DotSwift.Runtime.DotSwiftCallbackRuntime.InvokeAsyncVoid({handleVar}, {invokeVar}, {cancelVar}, {releaseTaskVar}, {argsDataExpr}, {argsLenExpr}, {ctExpr})";
+
+            sb.AppendLine($"{callIndent}var {taskVar} = {callExpr};");
+            sb.AppendLine(isValueTask
+                ? $"{callIndent}return new global::System.Threading.Tasks.ValueTask({taskVar});"
+                : $"{callIndent}return {taskVar};");
+        }
+        else
+        {
+            string bufParam = $"__buf_{tempId++}";
+            string readerVar = $"__r_{tempId++}";
+            string retVar = $"__ret_{tempId++}";
+
+            string methodCallPrefix = methodId.HasValue
+                ? $"global::DotSwift.Runtime.DotSwiftCallbackRuntime.InvokeInterfaceAsync<{exactUnwrappedReturnType}>({handleVar}, {invokeVar}, {cancelVar}, {releaseTaskVar}, {methodId.Value}, {argsDataExpr}, {argsLenExpr}, {ctExpr},"
+                : $"global::DotSwift.Runtime.DotSwiftCallbackRuntime.InvokeAsync<{exactUnwrappedReturnType}>({handleVar}, {invokeVar}, {cancelVar}, {releaseTaskVar}, {argsDataExpr}, {argsLenExpr}, {ctExpr},";
+
+            sb.AppendLine($"{callIndent}var {taskVar} = {methodCallPrefix}");
+            sb.AppendLine($"{callIndent}    static ({bufParam}) =>");
+            sb.AppendLine($"{callIndent}    {{");
+            sb.AppendLine($"{callIndent}        var {readerVar} = new global::DotSwift.Wire.DotSwiftWireReader({bufParam}.Data, {bufParam}.Length);");
+            CSharpWireCodecEmitter.EmitReadValue(sb, returnType, retVar, readerVar, callIndent + "        ", codecIdsByFullName, callbackProxyNamesByFullName, ref tempId);
+            sb.AppendLine($"{callIndent}        return {retVar};");
+            sb.AppendLine($"{callIndent}    }});");
+            sb.AppendLine(isValueTask
+                ? $"{callIndent}return new global::System.Threading.Tasks.ValueTask<{exactUnwrappedReturnType}>({taskVar});"
+                : $"{callIndent}return {taskVar};");
+        }
+
+        if (hasArgs)
+        {
+            sb.AppendLine($"{indent}}}");
+            sb.AppendLine($"{indent}finally");
+            sb.AppendLine($"{indent}{{");
+            sb.AppendLine($"{indent}    global::DotSwift.Wire.DotSwiftBuffer.Free({argsBufVar});");
+            sb.AppendLine($"{indent}}}");
+        }
+    }
+
+    private static string? ExtractGenericTaskArgument(string exactTaskType)
+    {
+        int lt = exactTaskType.IndexOf('<');
+        int gt = exactTaskType.LastIndexOf('>');
+        if (lt >= 0 && gt > lt)
+        {
+            return exactTaskType.Substring(lt + 1, gt - lt - 1);
+        }
+        return null;
+    }
+}

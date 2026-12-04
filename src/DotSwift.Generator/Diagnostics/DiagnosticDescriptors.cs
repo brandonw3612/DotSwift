@@ -79,4 +79,16 @@ internal static class DiagnosticDescriptors
         category: Category,
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true);
+
+    /// <summary>
+    /// Diagnostic <c>DSW007</c>: reported when a <c>[SwiftProtocol]</c> reverse-interface definition targets a non-interface
+    /// type, conflicts with <c>[SwiftObject]</c>, or declares unsupported interface members.
+    /// </summary>
+    public static readonly DiagnosticDescriptor InvalidSwiftProtocol = new(
+        id: "DSW007",
+        title: "Invalid SwiftProtocol definition",
+        messageFormat: "Invalid [SwiftProtocol] for '{0}': {1}",
+        category: Category,
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
 }
