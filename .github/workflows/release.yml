@@ -121,6 +121,104 @@ jobs:
             --source "https://api.nuget.org/v3/index.json" \
             --skip-duplicate
 
+      - name: Generate release notes from commits
+        if: ${{ github.event_name == 'push' }}
+        env:
+          CURRENT_TAG: ${{ steps.version.outputs.tag }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          mkdir -p artifacts
+          python3 - <<'PY' > artifacts/release-notes.md
+          import os
+          import re
+          import subprocess
+
+          current_tag = os.environ["CURRENT_TAG"]
+          repo_url = os.environ["REPO_URL"]
+
+          prev_proc = subprocess.run(
+              ["git", "describe", "--tags", "--abbrev=0", "--match", "v*", f"{current_tag}^"],
+              capture_output=True,
+              text=True,
+          )
+          prev_tag = prev_proc.stdout.strip() if prev_proc.returncode == 0 else ""
+          rev_range = f"{prev_tag}..{current_tag}" if prev_tag else current_tag
+
+          log_proc = subprocess.run(
+              ["git", "log", "--no-merges", "--format=%H%x1f%h%x1f%s", rev_range],
+              check=True,
+              capture_output=True,
+              text=True,
+          )
+
+          sections = [
+              ("breaking", "Breaking Changes"),
+              ("feat", "Features"),
+              ("fix", "Bug Fixes"),
+              ("perf", "Performance"),
+              ("refactor", "Refactoring"),
+              ("docs", "Documentation"),
+              ("test", "Tests"),
+              ("build_ci", "Build & CI"),
+              ("chore", "Chores"),
+              ("other", "Other Changes"),
+          ]
+          grouped = {key: [] for key, _ in sections}
+
+          type_map = {
+              "feat": "feat",
+              "fix": "fix",
+              "perf": "perf",
+              "refactor": "refactor",
+              "docs": "docs",
+              "test": "test",
+              "build": "build_ci",
+              "ci": "build_ci",
+              "chore": "chore",
+          }
+          pattern = re.compile(r"^([a-zA-Z]+)(?:\(([^)]+)\))?(!)?:\s*(.+)$")
+
+          for line in log_proc.stdout.splitlines():
+              if not line:
+                  continue
+              full_sha, short_sha, subject = line.split("\x1f", 2)
+              commit_link = f"[{short_sha}]({repo_url}/commit/{full_sha})"
+              match = pattern.match(subject)
+
+              if match:
+                  commit_type, scope, breaking, desc = match.groups()
+                  commit_type_lower = commit_type.lower()
+                  prefix = f"**{scope}:** " if scope else ""
+                  if breaking:
+                      grouped["breaking"].append(f"- {prefix}{desc} ({commit_link})")
+                  elif commit_type_lower in type_map:
+                      grouped[type_map[commit_type_lower]].append(f"- {prefix}{desc} ({commit_link})")
+                  else:
+                      grouped["other"].append(f"- {subject} ({commit_link})")
+              else:
+                  grouped["other"].append(f"- {subject} ({commit_link})")
+
+          lines = ["## What's Changed", ""]
+          has_entries = False
+          for key, title in sections:
+              items = grouped[key]
+              if items:
+                  has_entries = True
+                  lines.append(f"### {title}")
+                  lines.extend(items)
+                  lines.append("")
+
+          if not has_entries:
+              lines.append("_No commits found in this release._")
+              lines.append("")
+
+          if prev_tag:
+              lines.append(f"**Full Changelog**: {repo_url}/compare/{prev_tag}...{current_tag}")
+
+          print("\n".join(lines).rstrip())
+          PY
+          cat artifacts/release-notes.md
+
       - name: Create GitHub Release
         if: ${{ github.event_name == 'push' }}
         env:
@@ -135,5 +233,5 @@ jobs:
             "artifacts/nupkg/DotSwift.${{ steps.version.outputs.value }}.nupkg" \
             "artifacts/nupkg/DotSwift.${{ steps.version.outputs.value }}.snupkg" \
             --title "DotSwift ${{ steps.version.outputs.tag }}" \
-            --generate-notes \
+            --notes-file artifacts/release-notes.md \
             ${PRERELEASE_FLAG}
