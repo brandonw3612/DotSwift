@@ -602,7 +602,8 @@ public sealed class CallbackAndReverseInterfaceTests
         nint ctx,
         byte* argsData,
         int argsLen,
-        DotSwiftBuffer* outResult,
+        nint resultCtx,
+        nint resultFn,
         byte* outStatus,
         DotSwiftBuffer* outError)
     {
@@ -626,7 +627,18 @@ public sealed class CallbackAndReverseInterfaceTests
 
         var resWriter = new DotSwiftWireWriter();
         resWriter.WriteInt32(mode * 10);
-        *outResult = resWriter.DetachBuffer();
+        var resBuf = resWriter.DetachBuffer();
+        try
+        {
+            if (resultFn != 0)
+            {
+                ((delegate* unmanaged[Cdecl]<nint, byte*, int, void>)resultFn)(resultCtx, resBuf.Data, resBuf.Length);
+            }
+        }
+        finally
+        {
+            DotSwiftBuffer.Free(resBuf);
+        }
         *outStatus = 0;
     }
 
@@ -682,9 +694,9 @@ public sealed class CallbackAndReverseInterfaceTests
         Assert.Equal(beforeRel + 1, Volatile.Read(ref _releaseCount));
         Assert.Equal(0, handle.Context);
 
-        // 2. Sync success, DotSwiftException (status=1), OperationCanceledException (status=2)
+        // 2. Sync success, decode exception propagation, DotSwiftException (status=1), OperationCanceledException (status=2)
         using var syncHandle = new DotSwiftCallbackHandle((nint)0xBEEF, (nint)relPtr);
-        delegate* unmanaged[Cdecl]<nint, byte*, int, DotSwiftBuffer*, byte*, DotSwiftBuffer*, void> syncInvoke = &TestSyncEchoOrThrow;
+        delegate* unmanaged[Cdecl]<nint, byte*, int, nint, nint, byte*, DotSwiftBuffer*, void> syncInvoke = &TestSyncEchoOrThrow;
 
         {
             var w = new DotSwiftWireWriter();
@@ -692,16 +704,16 @@ public sealed class CallbackAndReverseInterfaceTests
             var args = w.DetachBuffer();
             try
             {
-                DotSwiftCallbackRuntime.InvokeSync(syncHandle, (nint)syncInvoke, args.Data, args.Length, out var res);
-                try
+                int value = DotSwiftCallbackRuntime.InvokeSync(syncHandle, (nint)syncInvoke, args.Data, args.Length, static buf =>
                 {
-                    var r = new DotSwiftWireReader(res.Data, res.Length);
-                    Assert.Equal(40, r.ReadInt32());
-                }
-                finally
-                {
-                    DotSwiftBuffer.Free(res);
-                }
+                    var r = new DotSwiftWireReader(buf.Data, buf.Length);
+                    return r.ReadInt32();
+                });
+                Assert.Equal(40, value);
+
+                Assert.Throws<InvalidOperationException>(() =>
+                    DotSwiftCallbackRuntime.InvokeSync<int>(syncHandle, (nint)syncInvoke, args.Data, args.Length, static _ =>
+                        throw new InvalidOperationException("decode failed")));
             }
             finally
             {
@@ -716,7 +728,7 @@ public sealed class CallbackAndReverseInterfaceTests
             try
             {
                 var ex = Assert.Throws<DotSwiftException>(() =>
-                    DotSwiftCallbackRuntime.InvokeSync(syncHandle, (nint)syncInvoke, args.Data, args.Length, out _));
+                    DotSwiftCallbackRuntime.InvokeSyncVoid(syncHandle, (nint)syncInvoke, args.Data, args.Length));
                 Assert.Equal("MySwiftError", ex.SwiftErrorType);
                 Assert.Contains("something went wrong", ex.Message);
                 Assert.Equal("frame1", ex.SwiftStackTrace);
@@ -734,7 +746,7 @@ public sealed class CallbackAndReverseInterfaceTests
             try
             {
                 Assert.Throws<OperationCanceledException>(() =>
-                    DotSwiftCallbackRuntime.InvokeSync(syncHandle, (nint)syncInvoke, args.Data, args.Length, out _));
+                    DotSwiftCallbackRuntime.InvokeSyncVoid(syncHandle, (nint)syncInvoke, args.Data, args.Length));
             }
             finally
             {

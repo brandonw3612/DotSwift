@@ -483,8 +483,14 @@ public sealed class StatefulObjectAndPolymorphismTests
             using DotSwift.Attributes;
 
             [assembly: SwiftObject(typeof(Stress.Worker), DisposeOnDeinit = true)]
+            [assembly: SwiftProtocol(typeof(Stress.IWorkerFactory))]
 
             namespace Stress;
+
+            public interface IWorkerFactory
+            {
+                Worker Create();
+            }
 
             public sealed class WorkerListDto
             {
@@ -497,6 +503,8 @@ public sealed class StatefulObjectAndPolymorphismTests
                 public Worker Peer { get; set; } = null!;
                 public int Work(int delayMicros) => delayMicros;
                 public int RunWithCallback(Action onInside) { onInside(); return 42; }
+                public int InvokeFactory(Func<Worker> produce) => produce().Work(0);
+                public int InvokeProtocolFactory(IWorkerFactory factory) => factory.Create().Work(0);
                 public int AcceptBatch(WorkerListDto batch) => batch.Workers.Count;
                 public void Dispose() { }
             }
@@ -512,6 +520,8 @@ public sealed class StatefulObjectAndPolymorphismTests
         string ctorEp = worker.Constructors.Single().EntryPoint;
         string workEp = worker.InstanceMethods.Single(m => m.SwiftMethodName == "work").EntryPoint;
         string cbEp = worker.InstanceMethods.Single(m => m.SwiftMethodName == "runWithCallback").EntryPoint;
+        string factoryEp = worker.InstanceMethods.Single(m => m.SwiftMethodName == "invokeFactory").EntryPoint;
+        string protoFactoryEp = worker.InstanceMethods.Single(m => m.SwiftMethodName == "invokeProtocolFactory").EntryPoint;
         string batchEp = worker.InstanceMethods.Single(m => m.SwiftMethodName == "acceptBatch").EntryPoint;
         string peerGetEp = worker.Properties.Single(p => p.Name == "peer").GetterEntryPoint!;
         string peerSetEp = worker.Properties.Single(p => p.Name == "peer").SetterEntryPoint!;
@@ -522,6 +532,9 @@ public sealed class StatefulObjectAndPolymorphismTests
         string allocBufEp = manifest.AllocBufferEntryPoint;
         string bufType = $"{manifest.SymbolPrefix}_buffer";
         string syncCbType = $"{manifest.SymbolPrefix}_sync_callback";
+        string cbIfaceType = $"{manifest.SymbolPrefix}_callback_interface";
+        int factoryCreateMethodId = manifest.CallbackInterfaces.Single(c => c.Name == "WorkerFactory")
+            .Methods.Single(m => m.SwiftName == "create").MethodId;
 
         string cShim = $$"""
             #include <stdatomic.h>
@@ -674,15 +687,56 @@ public sealed class StatefulObjectAndPolymorphismTests
                 (void)out_error;
                 int id = handle_to_id(self_handle);
                 verify_alive_enter(id);
-                {{bufType}} res = { NULL, 0 };
                 uint8_t status = 0;
                 {{bufType}} err = { NULL, 0 };
-                cb.invoke(cb.context, NULL, 0, &res, &status, &err);
-                if (res.data) free(res.data);
+                cb.invoke(cb.context, NULL, 0, NULL, NULL, &status, &err);
                 if (err.data) free(err.data);
                 if (cb.release) cb.release(cb.context);
                 verify_alive_exit(id);
                 return 42;
+            }
+
+            static void decode_returned_worker_handle(void* result_ctx, const uint8_t* data, int32_t length) {
+                int32_t* out_id = (int32_t*)result_ctx;
+                if (data == NULL || length < 8) {
+                    atomic_fetch_add(&g_uaf_detected, 1);
+                    return;
+                }
+                int64_t raw = 0;
+                memcpy(&raw, data, 8);
+                int id = handle_to_id((void*)(uintptr_t)raw);
+                verify_alive_enter(id);
+                sched_yield();
+                verify_alive_exit(id);
+                *out_id = id;
+            }
+
+            int32_t {{factoryEp}}(void* self_handle, {{syncCbType}} produce, {{bufType}}* out_error) {
+                (void)out_error;
+                int sid = handle_to_id(self_handle);
+                verify_alive_enter(sid);
+                int32_t produced_id = 0;
+                uint8_t status = 0;
+                {{bufType}} err = { NULL, 0 };
+                produce.invoke(produce.context, NULL, 0, &produced_id, decode_returned_worker_handle, &status, &err);
+                if (err.data) free(err.data);
+                if (produce.release) produce.release(produce.context);
+                verify_alive_exit(sid);
+                return produced_id;
+            }
+
+            int32_t {{protoFactoryEp}}(void* self_handle, {{cbIfaceType}} factory, {{bufType}}* out_error) {
+                (void)out_error;
+                int sid = handle_to_id(self_handle);
+                verify_alive_enter(sid);
+                int32_t produced_id = 0;
+                uint8_t status = 0;
+                {{bufType}} err = { NULL, 0 };
+                factory.invoke_sync(factory.context, {{factoryCreateMethodId}}, NULL, 0, &produced_id, decode_returned_worker_handle, &status, &err);
+                if (err.data) free(err.data);
+                if (factory.release) factory.release(factory.context);
+                verify_alive_exit(sid);
+                return produced_id;
             }
 
             int32_t {{batchEp}}(void* self_handle, const uint8_t* data, int32_t length, {{bufType}}* out_error) {
@@ -887,6 +941,60 @@ public sealed class StatefulObjectAndPolymorphismTests
                 }
             } catch {
                 fail("Test 5 threw: \(error)")
+            }
+
+            // 6. Sync callback returning freshly created Worker ({ try Worker(mode: 0) }) and [SwiftProtocol] factory
+            do {
+                final class FreshFactory: WorkerFactory {
+                    func create() throws -> Worker {
+                        try Worker(mode: 0)
+                    }
+                }
+                final class SharedFactory: WorkerFactory {
+                    let shared: Worker
+                    init(_ shared: Worker) { self.shared = shared }
+                    func create() throws -> Worker { shared }
+                }
+
+                let host = try Worker(mode: 0)
+                // Deterministic fresh temporary object return from closure & protocol
+                for _ in 0..<50 {
+                    let id1 = try host.invokeFactory { try Worker(mode: 0) }
+                    if id1 <= 0 { fail("Expected valid handle from fresh closure return") }
+                    let id2 = try host.invokeProtocolFactory(factory: FreshFactory())
+                    if id2 <= 0 { fail("Expected valid handle from fresh protocol return") }
+                }
+
+                // Concurrent dispose() racing with sync callback returning a shared Worker
+                let queue = DispatchQueue.global(qos: .userInteractive)
+                for _ in 0..<100 {
+                    let shared = try Worker(mode: 0)
+                    let sharedId = try shared.work(delayMicros: 0)
+                    let sharedFactory = SharedFactory(shared)
+                    let group = DispatchGroup()
+
+                    group.enter()
+                    queue.async {
+                        for _ in 0..<6 {
+                            _ = try? host.invokeFactory { shared }
+                            _ = try? host.invokeProtocolFactory(factory: sharedFactory)
+                        }
+                        group.leave()
+                    }
+                    group.enter()
+                    queue.async {
+                        usleep(1)
+                        try? shared.dispose()
+                        group.leave()
+                    }
+                    group.wait()
+                    if stressDisposeCountFor(sharedId) != 1 {
+                        fail("Expected shared callback target dispose count == 1, got \(stressDisposeCountFor(sharedId))")
+                    }
+                }
+                try host.dispose()
+            } catch {
+                fail("Test 6 threw: \(error)")
             }
 
             if stressUafCount() != 0 {

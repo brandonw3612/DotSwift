@@ -43,16 +43,18 @@ public static class CHeaderGenerator
         sb.AppendLine();
         if (manifest.HasAnyCallbacks)
         {
+            string syncResultHandlerType = $"{manifest.SymbolPrefix}_sync_result_handler";
             string asyncCompletionType = $"{manifest.SymbolPrefix}_async_completion";
             string syncCallbackType = $"{manifest.SymbolPrefix}_sync_callback";
             string asyncCallbackHandleType = $"{manifest.SymbolPrefix}_async_callback_handle";
             string callbackInterfaceType = $"{manifest.SymbolPrefix}_callback_interface";
 
+            sb.AppendLine($"typedef void (*{syncResultHandlerType})(void* result_context, const uint8_t* data, int32_t length);");
             sb.AppendLine($"typedef void (*{asyncCompletionType})(void* completion_context, uint8_t status, {bufferType} payload);");
             sb.AppendLine();
             sb.AppendLine("typedef struct {");
             sb.AppendLine("    void* context;");
-            sb.AppendLine($"    void (*invoke)(void* context, const uint8_t* args_data, int32_t args_len, {bufferType}* out_result, uint8_t* out_status, {bufferType}* out_error);");
+            sb.AppendLine($"    void (*invoke)(void* context, const uint8_t* args_data, int32_t args_len, void* result_context, {syncResultHandlerType} result_fn, uint8_t* out_status, {bufferType}* out_error);");
             sb.AppendLine("    void (*release)(void* context);");
             sb.AppendLine($"}} {syncCallbackType};");
             sb.AppendLine();
@@ -66,7 +68,7 @@ public static class CHeaderGenerator
             sb.AppendLine();
             sb.AppendLine("typedef struct {");
             sb.AppendLine("    void* context;");
-            sb.AppendLine($"    void (*invoke_sync)(void* context, int32_t method_id, const uint8_t* args_data, int32_t args_len, {bufferType}* out_result, uint8_t* out_status, {bufferType}* out_error);");
+            sb.AppendLine($"    void (*invoke_sync)(void* context, int32_t method_id, const uint8_t* args_data, int32_t args_len, void* result_context, {syncResultHandlerType} result_fn, uint8_t* out_status, {bufferType}* out_error);");
             sb.AppendLine($"    void* (*invoke_async)(void* context, int32_t method_id, const uint8_t* args_data, int32_t args_len, void* completion_context, {asyncCompletionType} complete_fn);");
             sb.AppendLine("    void (*cancel_task)(void* task_handle);");
             sb.AppendLine("    void (*release_task)(void* task_handle);");

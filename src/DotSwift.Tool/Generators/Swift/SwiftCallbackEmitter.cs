@@ -168,7 +168,7 @@ internal static class SwiftCallbackEmitter
             string structType = $"{manifest.SymbolPrefix}_sync_callback";
             sb.AppendLine($"{indent}let {targetVar} = {structType}(");
             sb.AppendLine($"{indent}    context: {ctxVar},");
-            sb.AppendLine($"{indent}    invoke: {{ rawCtx, argsData, argsLen, outResult, outStatus, outError in");
+            sb.AppendLine($"{indent}    invoke: {{ rawCtx, argsData, argsLen, resultCtx, resultFn, outStatus, outError in");
             sb.AppendLine($"{indent}        guard let rawCtx = rawCtx else {{ return }}");
             sb.AppendLine($"{indent}        let __box = Unmanaged<{boxType}>.fromOpaque(rawCtx).takeUnretainedValue()");
             sb.AppendLine($"{indent}        do {{");
@@ -199,7 +199,7 @@ internal static class SwiftCallbackEmitter
                     sb.AppendLine($"{indent}            defer {{ __w._releaseBorrowedHandles() }}");
                 }
                 SwiftWireCodecEmitter.EmitWriteValue(sb, returnType, "__ret", "__w", indent + "            ", catalog, ref tempId);
-                sb.AppendLine($"{indent}            outResult?.pointee = _dotSwiftAllocNativeBuffer(__w.bytes)");
+                sb.AppendLine($"{indent}            _dotSwiftDeliverSyncResult(__w.bytes, context: resultCtx, resultFn: resultFn)");
             }
 
             sb.AppendLine($"{indent}        }} catch {{");
@@ -235,7 +235,7 @@ internal static class SwiftCallbackEmitter
         // invoke_sync
         if (cb.HasSyncOperations)
         {
-            sb.AppendLine("        invoke_sync: { rawCtx, methodId, argsData, argsLen, outResult, outStatus, outError in");
+            sb.AppendLine("        invoke_sync: { rawCtx, methodId, argsData, argsLen, resultCtx, resultFn, outStatus, outError in");
             sb.AppendLine("            guard let rawCtx = rawCtx else { return }");
             sb.AppendLine($"            let __box = Unmanaged<{boxType}>.fromOpaque(rawCtx).takeUnretainedValue()");
             sb.AppendLine("            do {");
@@ -253,7 +253,7 @@ internal static class SwiftCallbackEmitter
                         sb.AppendLine("                    defer { __w._releaseBorrowedHandles() }");
                     }
                     SwiftWireCodecEmitter.EmitWriteValue(sb, property.Type, "__ret", "__w", "                    ", catalog, ref tempId);
-                    sb.AppendLine("                    outResult?.pointee = _dotSwiftAllocNativeBuffer(__w.bytes)");
+                    sb.AppendLine("                    _dotSwiftDeliverSyncResult(__w.bytes, context: resultCtx, resultFn: resultFn)");
                 }
                 if (property.SetterMethodId.HasValue)
                 {
@@ -297,7 +297,7 @@ internal static class SwiftCallbackEmitter
                         sb.AppendLine("                    defer { __w._releaseBorrowedHandles() }");
                     }
                     SwiftWireCodecEmitter.EmitWriteValue(sb, method.ReturnType, "__ret", "__w", "                    ", catalog, ref tempId);
-                    sb.AppendLine("                    outResult?.pointee = _dotSwiftAllocNativeBuffer(__w.bytes)");
+                    sb.AppendLine("                    _dotSwiftDeliverSyncResult(__w.bytes, context: resultCtx, resultFn: resultFn)");
                 }
             }
 

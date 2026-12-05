@@ -568,6 +568,7 @@ public static class SwiftWireRuntimeGenerator
         string allocEntryPoint = string.IsNullOrEmpty(manifest.AllocBufferEntryPoint)
             ? $"{prefix}_alloc_buffer"
             : manifest.AllocBufferEntryPoint;
+        string syncResultHandlerType = $"{prefix}_sync_result_handler";
         string asyncCompletionType = $"{prefix}_async_completion";
         string syncCallbackType = $"{prefix}_sync_callback";
         string asyncCallbackHandleType = $"{prefix}_async_callback_handle";
@@ -650,6 +651,17 @@ public static class SwiftWireRuntimeGenerator
         internal func _dotSwiftReleaseTask(_ rawPtr: UnsafeMutableRawPointer?) {
             guard let rawPtr = rawPtr else { return }
             Unmanaged<_DotSwiftTaskBox>.fromOpaque(rawPtr).release()
+        }
+
+        internal func _dotSwiftDeliverSyncResult(
+            _ bytes: [UInt8],
+            context: UnsafeMutableRawPointer?,
+            resultFn: {{syncResultHandlerType}}?
+        ) {
+            guard let resultFn = resultFn else { return }
+            bytes.withUnsafeBufferPointer { buf in
+                resultFn(context, buf.baseAddress, Int32(buf.count))
+            }
         }
 
         internal func _dotSwiftAllocNativeBuffer(_ bytes: [UInt8]) -> {{bufferType}} {

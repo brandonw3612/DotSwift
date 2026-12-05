@@ -295,14 +295,16 @@ internal static class CSharpCallbackEmitter
         Dictionary<string, string> callbackProxyNamesByFullName,
         ref int tempId)
     {
-        string resBufVar = $"__resBuf_{tempId++}";
         bool hasArgs = nonCtParams.Count > 0;
-        string invokeCall;
+        bool isVoid = returnType.Kind == SwiftTypeKind.Void;
+        string argsDataExpr = "null";
+        string argsLenExpr = "0";
+        string? argsBufVar = null;
 
         if (hasArgs)
         {
             string writerVar = $"__w_{tempId++}";
-            string argsBufVar = $"__argsBuf_{tempId++}";
+            argsBufVar = $"__argsBuf_{tempId++}";
             sb.AppendLine($"{indent}var {writerVar} = new global::DotSwift.Wire.DotSwiftWireWriter();");
             sb.AppendLine($"{indent}global::DotSwift.Wire.DotSwiftBuffer {argsBufVar} = default;");
             sb.AppendLine($"{indent}try");
@@ -319,46 +321,46 @@ internal static class CSharpCallbackEmitter
             sb.AppendLine($"{indent}    throw;");
             sb.AppendLine($"{indent}}}");
 
-            invokeCall = methodId.HasValue
-                ? $"global::DotSwift.Runtime.DotSwiftCallbackRuntime.InvokeInterfaceSync({handleVar}, {invokeVar}, {methodId.Value}, {argsBufVar}.Data, {argsBufVar}.Length, out {resBufVar});"
-                : $"global::DotSwift.Runtime.DotSwiftCallbackRuntime.InvokeSync({handleVar}, {invokeVar}, {argsBufVar}.Data, {argsBufVar}.Length, out {resBufVar});";
-
-            sb.AppendLine($"{indent}global::DotSwift.Wire.DotSwiftBuffer {resBufVar} = default;");
+            argsDataExpr = $"{argsBufVar}.Data";
+            argsLenExpr = $"{argsBufVar}.Length";
             sb.AppendLine($"{indent}try");
             sb.AppendLine($"{indent}{{");
-            sb.AppendLine($"{indent}    {invokeCall}");
+        }
+
+        string callIndent = hasArgs ? indent + "    " : indent;
+
+        if (isVoid)
+        {
+            string invokeCall = methodId.HasValue
+                ? $"global::DotSwift.Runtime.DotSwiftCallbackRuntime.InvokeInterfaceSyncVoid({handleVar}, {invokeVar}, {methodId.Value}, {argsDataExpr}, {argsLenExpr});"
+                : $"global::DotSwift.Runtime.DotSwiftCallbackRuntime.InvokeSyncVoid({handleVar}, {invokeVar}, {argsDataExpr}, {argsLenExpr});";
+            sb.AppendLine($"{callIndent}{invokeCall}");
+        }
+        else
+        {
+            string exactReturnType = CSharpTypeFormatter.FormatExactCSharpType(returnType);
+            string bufParam = $"__buf_{tempId++}";
+            string readerVar = $"__r_{tempId++}";
+            string retVar = $"__ret_{tempId++}";
+            string methodCallPrefix = methodId.HasValue
+                ? $"global::DotSwift.Runtime.DotSwiftCallbackRuntime.InvokeInterfaceSync<{exactReturnType}>({handleVar}, {invokeVar}, {methodId.Value}, {argsDataExpr}, {argsLenExpr},"
+                : $"global::DotSwift.Runtime.DotSwiftCallbackRuntime.InvokeSync<{exactReturnType}>({handleVar}, {invokeVar}, {argsDataExpr}, {argsLenExpr},";
+
+            sb.AppendLine($"{callIndent}return {methodCallPrefix}");
+            sb.AppendLine($"{callIndent}    static ({bufParam}) =>");
+            sb.AppendLine($"{callIndent}    {{");
+            sb.AppendLine($"{callIndent}        var {readerVar} = new global::DotSwift.Wire.DotSwiftWireReader({bufParam}.Data, {bufParam}.Length);");
+            CSharpWireCodecEmitter.EmitReadValue(sb, returnType, retVar, readerVar, callIndent + "        ", codecIdsByFullName, callbackProxyNamesByFullName, ref tempId);
+            sb.AppendLine($"{callIndent}        return {retVar};");
+            sb.AppendLine($"{callIndent}    }});");
+        }
+
+        if (hasArgs)
+        {
             sb.AppendLine($"{indent}}}");
             sb.AppendLine($"{indent}finally");
             sb.AppendLine($"{indent}{{");
             sb.AppendLine($"{indent}    global::DotSwift.Wire.DotSwiftBuffer.Free({argsBufVar});");
-            sb.AppendLine($"{indent}}}");
-        }
-        else
-        {
-            invokeCall = methodId.HasValue
-                ? $"global::DotSwift.Runtime.DotSwiftCallbackRuntime.InvokeInterfaceSync({handleVar}, {invokeVar}, {methodId.Value}, null, 0, out {resBufVar});"
-                : $"global::DotSwift.Runtime.DotSwiftCallbackRuntime.InvokeSync({handleVar}, {invokeVar}, null, 0, out {resBufVar});";
-            sb.AppendLine($"{indent}global::DotSwift.Wire.DotSwiftBuffer {resBufVar} = default;");
-            sb.AppendLine($"{indent}{invokeCall}");
-        }
-
-        if (returnType.Kind == SwiftTypeKind.Void)
-        {
-            sb.AppendLine($"{indent}global::DotSwift.Wire.DotSwiftBuffer.Free({resBufVar});");
-        }
-        else
-        {
-            string readerVar = $"__r_{tempId++}";
-            string retVar = $"__ret_{tempId++}";
-            sb.AppendLine($"{indent}try");
-            sb.AppendLine($"{indent}{{");
-            sb.AppendLine($"{indent}    var {readerVar} = new global::DotSwift.Wire.DotSwiftWireReader({resBufVar}.Data, {resBufVar}.Length);");
-            CSharpWireCodecEmitter.EmitReadValue(sb, returnType, retVar, readerVar, indent + "    ", codecIdsByFullName, callbackProxyNamesByFullName, ref tempId);
-            sb.AppendLine($"{indent}    return {retVar};");
-            sb.AppendLine($"{indent}}}");
-            sb.AppendLine($"{indent}finally");
-            sb.AppendLine($"{indent}{{");
-            sb.AppendLine($"{indent}    global::DotSwift.Wire.DotSwiftBuffer.Free({resBufVar});");
             sb.AppendLine($"{indent}}}");
         }
     }

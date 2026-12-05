@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using DotSwift.Wire;
 
@@ -116,6 +117,40 @@ public sealed unsafe class DotSwiftCallbackHandle : IDisposable
         if (ctx != 0 && _releasePtr != 0)
         {
             ((delegate* unmanaged[Cdecl]<nint, void>)_releasePtr)(ctx);
+        }
+    }
+}
+
+/// <summary>
+/// Internal interface implemented by typed synchronous callback result receivers so a single
+/// <c>[UnmanagedCallersOnly]</c> result trampoline can decode Swift wire bytes before Swift releases borrowed object handles.
+/// </summary>
+internal interface IDotSwiftSyncResultReceiver
+{
+    unsafe void Receive(byte* data, int length);
+}
+
+internal sealed unsafe class DotSwiftSyncResultReceiver<T> : IDotSwiftSyncResultReceiver
+{
+    private readonly Func<DotSwiftBuffer, T> _decode;
+
+    public T Result = default!;
+    public Exception? DecodeException;
+
+    public DotSwiftSyncResultReceiver(Func<DotSwiftBuffer, T> decode)
+    {
+        _decode = decode;
+    }
+
+    public void Receive(byte* data, int length)
+    {
+        try
+        {
+            Result = _decode(new DotSwiftBuffer(data, length));
+        }
+        catch (Exception ex)
+        {
+            DecodeException = ex;
         }
     }
 }
@@ -372,67 +407,151 @@ public static unsafe class DotSwiftCallbackRuntime
     }
 
     /// <summary>
-    /// Invokes a synchronous Swift closure trampoline, throwing <see cref="DotSwiftException"/>
-    /// or <see cref="OperationCanceledException"/> if the Swift closure throws.
+    /// Invokes a value-returning synchronous Swift closure trampoline, decoding the wire payload synchronously
+    /// inside Swift's borrow scope before Swift releases any borrowed object handles, and throwing
+    /// <see cref="DotSwiftException"/> or <see cref="OperationCanceledException"/> if the Swift closure throws.
     /// </summary>
-    public static void InvokeSync(
+    public static T InvokeSync<T>(
         DotSwiftCallbackHandle handle,
         nint invokePtr,
         byte* argsData,
         int argsLen,
-        out DotSwiftBuffer resultBuffer)
+        Func<DotSwiftBuffer, T> decodeResult)
     {
         nint ctx = handle.Context;
         if (ctx == 0) throw new ObjectDisposedException("SwiftCallback");
 
-        DotSwiftBuffer result = default;
+        var receiver = new DotSwiftSyncResultReceiver<T>(decodeResult);
+        var receiverHandle = GCHandle.Alloc(receiver);
+        delegate* unmanaged[Cdecl]<nint, byte*, int, void> resultPtr = &OnSyncResult;
         DotSwiftBuffer error = default;
         byte status = 0;
 
-        ((delegate* unmanaged[Cdecl]<nint, byte*, int, DotSwiftBuffer*, byte*, DotSwiftBuffer*, void>)invokePtr)(
-            ctx, argsData, argsLen, &result, &status, &error);
-        GC.KeepAlive(handle);
+        try
+        {
+            ((delegate* unmanaged[Cdecl]<nint, byte*, int, nint, nint, byte*, DotSwiftBuffer*, void>)invokePtr)(
+                ctx, argsData, argsLen, GCHandle.ToIntPtr(receiverHandle), (nint)resultPtr, &status, &error);
+            GC.KeepAlive(handle);
+        }
+        finally
+        {
+            receiverHandle.Free();
+        }
 
         if (status != 0)
         {
-            DotSwiftBuffer.Free(result);
             throw DecodeSwiftError(status, error);
         }
 
         DotSwiftBuffer.Free(error);
-        resultBuffer = result;
+        if (receiver.DecodeException is not null)
+        {
+            ExceptionDispatchInfo.Throw(receiver.DecodeException);
+        }
+
+        return receiver.Result;
     }
 
     /// <summary>
-    /// Invokes a synchronous method or property operation on a Swift reverse-interface implementation.
+    /// Invokes a void-returning synchronous Swift closure trampoline, throwing <see cref="DotSwiftException"/>
+    /// or <see cref="OperationCanceledException"/> if the Swift closure throws.
     /// </summary>
-    public static void InvokeInterfaceSync(
+    public static void InvokeSyncVoid(
+        DotSwiftCallbackHandle handle,
+        nint invokePtr,
+        byte* argsData,
+        int argsLen)
+    {
+        nint ctx = handle.Context;
+        if (ctx == 0) throw new ObjectDisposedException("SwiftCallback");
+
+        DotSwiftBuffer error = default;
+        byte status = 0;
+
+        ((delegate* unmanaged[Cdecl]<nint, byte*, int, nint, nint, byte*, DotSwiftBuffer*, void>)invokePtr)(
+            ctx, argsData, argsLen, 0, 0, &status, &error);
+        GC.KeepAlive(handle);
+
+        if (status != 0)
+        {
+            throw DecodeSwiftError(status, error);
+        }
+
+        DotSwiftBuffer.Free(error);
+    }
+
+    /// <summary>
+    /// Invokes a value-returning synchronous method or property getter on a Swift reverse-interface implementation,
+    /// decoding the wire payload synchronously inside Swift's borrow scope.
+    /// </summary>
+    public static T InvokeInterfaceSync<T>(
         DotSwiftCallbackHandle handle,
         nint invokeSyncPtr,
         int methodId,
         byte* argsData,
         int argsLen,
-        out DotSwiftBuffer resultBuffer)
+        Func<DotSwiftBuffer, T> decodeResult)
     {
         nint ctx = handle.Context;
         if (ctx == 0) throw new ObjectDisposedException("SwiftCallbackInterface");
 
-        DotSwiftBuffer result = default;
+        var receiver = new DotSwiftSyncResultReceiver<T>(decodeResult);
+        var receiverHandle = GCHandle.Alloc(receiver);
+        delegate* unmanaged[Cdecl]<nint, byte*, int, void> resultPtr = &OnSyncResult;
         DotSwiftBuffer error = default;
         byte status = 0;
 
-        ((delegate* unmanaged[Cdecl]<nint, int, byte*, int, DotSwiftBuffer*, byte*, DotSwiftBuffer*, void>)invokeSyncPtr)(
-            ctx, methodId, argsData, argsLen, &result, &status, &error);
-        GC.KeepAlive(handle);
+        try
+        {
+            ((delegate* unmanaged[Cdecl]<nint, int, byte*, int, nint, nint, byte*, DotSwiftBuffer*, void>)invokeSyncPtr)(
+                ctx, methodId, argsData, argsLen, GCHandle.ToIntPtr(receiverHandle), (nint)resultPtr, &status, &error);
+            GC.KeepAlive(handle);
+        }
+        finally
+        {
+            receiverHandle.Free();
+        }
 
         if (status != 0)
         {
-            DotSwiftBuffer.Free(result);
             throw DecodeSwiftError(status, error);
         }
 
         DotSwiftBuffer.Free(error);
-        resultBuffer = result;
+        if (receiver.DecodeException is not null)
+        {
+            ExceptionDispatchInfo.Throw(receiver.DecodeException);
+        }
+
+        return receiver.Result;
+    }
+
+    /// <summary>
+    /// Invokes a void-returning synchronous method or property setter on a Swift reverse-interface implementation.
+    /// </summary>
+    public static void InvokeInterfaceSyncVoid(
+        DotSwiftCallbackHandle handle,
+        nint invokeSyncPtr,
+        int methodId,
+        byte* argsData,
+        int argsLen)
+    {
+        nint ctx = handle.Context;
+        if (ctx == 0) throw new ObjectDisposedException("SwiftCallbackInterface");
+
+        DotSwiftBuffer error = default;
+        byte status = 0;
+
+        ((delegate* unmanaged[Cdecl]<nint, int, byte*, int, nint, nint, byte*, DotSwiftBuffer*, void>)invokeSyncPtr)(
+            ctx, methodId, argsData, argsLen, 0, 0, &status, &error);
+        GC.KeepAlive(handle);
+
+        if (status != 0)
+        {
+            throw DecodeSwiftError(status, error);
+        }
+
+        DotSwiftBuffer.Free(error);
     }
 
     /// <summary>
@@ -572,6 +691,18 @@ public static unsafe class DotSwiftCallbackRuntime
             ReleaseTask = (nint)reader.ReadInt64(),
             Release = (nint)reader.ReadInt64()
         };
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static void OnSyncResult(nint resultContext, byte* data, int length)
+    {
+        if (resultContext == 0) return;
+
+        var gcHandle = GCHandle.FromIntPtr(resultContext);
+        if (gcHandle.Target is IDotSwiftSyncResultReceiver receiver)
+        {
+            receiver.Receive(data, length);
+        }
+    }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static void OnAsyncComplete(nint completionContext, byte status, DotSwiftBuffer payload)
