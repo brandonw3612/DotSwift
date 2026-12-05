@@ -110,28 +110,54 @@ internal static class SwiftFormatting
     }
 
     /// <summary>
-    /// Formats the Swift expression that borrows the underlying native <c>GCHandle</c> pointer from an exported object or protocol existential.
+    /// Formats the Swift expression that acquires a scoped <c>_DotSwiftHandleLease</c> from an exported object or protocol existential.
     /// </summary>
     /// <param name="type">The object type reference.</param>
     /// <param name="expression">The Swift expression evaluating to the object or existential.</param>
-    /// <returns>A throwing Swift expression returning <c>UnsafeMutableRawPointer</c>.</returns>
-    public static string FormatBorrowHandleExpression(TypeRefManifest type, string expression)
+    /// <returns>A throwing Swift expression returning <c>_DotSwiftHandleLease</c>.</returns>
+    public static string FormatBorrowHandleLeaseExpression(TypeRefManifest type, string expression)
         => type.IsInterface
-            ? $"try _dotSwiftBorrowHandle({expression}, typeName: \"{type.Name}\")"
-            : $"try {expression}._borrowHandle()";
+            ? $"try _dotSwiftBorrowHandleLease({expression}, typeName: \"{type.Name}\")"
+            : $"try {expression}._borrowHandleLease()";
 
     /// <summary>
-    /// Formats the Swift expression that borrows the native <c>GCHandle</c> from <c>self</c> inside either
+    /// Formats the Swift expression that acquires a scoped <c>_DotSwiftHandleLease</c> from <c>self</c> inside either
     /// a concrete class method or a protocol extension method.
     /// </summary>
     /// <param name="protocolSelfTypeName">
     /// The Swift protocol name when emitting inside a <c>public extension Protocol</c>, or <see langword="null"/> inside a class.
     /// </param>
-    /// <returns>A throwing Swift expression returning <c>UnsafeMutableRawPointer</c>.</returns>
-    public static string FormatSelfBorrowExpression(string? protocolSelfTypeName)
+    /// <returns>A throwing Swift expression returning <c>_DotSwiftHandleLease</c>.</returns>
+    public static string FormatSelfBorrowLeaseExpression(string? protocolSelfTypeName)
         => protocolSelfTypeName is not null
-            ? $"try _dotSwiftBorrowHandle(self, typeName: \"{protocolSelfTypeName}\")"
-            : "try self._borrowHandle()";
+            ? $"try _dotSwiftBorrowHandleLease(self, typeName: \"{protocolSelfTypeName}\")"
+            : "try self._borrowHandleLease()";
+
+    /// <summary>
+    /// Formats the Swift expression that borrows a handle into <paramref name="scopeVar"/> from an exported object or protocol existential.
+    /// </summary>
+    /// <param name="scopeVar">The local <c>_DotSwiftBorrowScope</c> variable name.</param>
+    /// <param name="type">The object type reference.</param>
+    /// <param name="expression">The Swift expression evaluating to the object or existential.</param>
+    /// <returns>A throwing Swift expression returning <c>UnsafeMutableRawPointer</c>.</returns>
+    public static string FormatScopeBorrowExpression(string scopeVar, TypeRefManifest type, string expression)
+        => type.IsInterface
+            ? $"try {scopeVar}.borrow({expression}, typeName: \"{type.Name}\")"
+            : $"try {scopeVar}.borrow({expression})";
+
+    /// <summary>
+    /// Formats the Swift expression that borrows <c>self</c>'s handle into <paramref name="scopeVar"/> inside either
+    /// a concrete class method or a protocol extension method.
+    /// </summary>
+    /// <param name="scopeVar">The local <c>_DotSwiftBorrowScope</c> variable name.</param>
+    /// <param name="protocolSelfTypeName">
+    /// The Swift protocol name when emitting inside a <c>public extension Protocol</c>, or <see langword="null"/> inside a class.
+    /// </param>
+    /// <returns>A throwing Swift expression returning <c>UnsafeMutableRawPointer</c>.</returns>
+    public static string FormatScopeSelfBorrowExpression(string scopeVar, string? protocolSelfTypeName)
+        => protocolSelfTypeName is not null
+            ? $"try {scopeVar}.borrow(self, typeName: \"{protocolSelfTypeName}\")"
+            : $"try {scopeVar}.borrow(self)";
 
     /// <summary>
     /// Determines whether <paramref name="type"/> is an integer, <c>String</c>, or <c>UUID</c> type eligible

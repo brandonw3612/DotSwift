@@ -375,4 +375,534 @@ public sealed class StatefulObjectAndPolymorphismTests
         var (collisionDiagnostics, _, _) = GeneratorTestHarness.RunGenerator(collisionSource);
         Assert.Contains(collisionDiagnostics, d => d.Id == "DSW004");
     }
+
+    [Fact]
+    public void GeneratorAndTool_ScopedHandleBorrow_SyncAsyncStreamWireAndDerivedDispose()
+    {
+        string source = """
+            using System;
+            using System.Collections.Generic;
+            using System.Threading;
+            using System.Threading.Tasks;
+            using DotSwift.Attributes;
+
+            [assembly: SwiftObject(typeof(SafeBorrow.BaseHandle))]
+            [assembly: SwiftObject(typeof(SafeBorrow.Worker), DisposeOnDeinit = true)]
+
+            namespace SafeBorrow;
+
+            public class BaseHandle
+            {
+                public int Tag => 1;
+            }
+
+            public sealed class WorkerBatch
+            {
+                public Worker Primary { get; set; } = null!;
+                public List<Worker> Peers { get; set; } = [];
+            }
+
+            public sealed class Worker : BaseHandle, IDisposable
+            {
+                public Worker() { }
+                public Worker(Worker peer, WorkerBatch batch) { Peer = peer; }
+                public Worker Peer { get; set; } = null!;
+                public WorkerBatch Batch { get; set; } = null!;
+                public int Ping(Worker other) => other.Tag;
+                public Task<int> WorkAsync(Worker other, WorkerBatch batch, CancellationToken ct = default) => Task.FromResult(other.Tag);
+                public async IAsyncEnumerable<int> StreamAsync(
+                    Worker other,
+                    WorkerBatch batch,
+                    [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default)
+                {
+                    await Task.Yield();
+                    yield return other.Tag;
+                }
+                public void Dispose() { }
+            }
+            """;
+
+        var (diagnostics, _, manifestCs, outputCompilation) = GeneratorTestHarness.RunGeneratorWithCompilation(source);
+        GeneratorTestHarness.AssertNoErrors(diagnostics, outputCompilation);
+
+        var manifest = GeneratorTestHarness.ParseManifest(manifestCs);
+        var swiftFiles = SwiftCodeGenerator.GenerateSwiftFiles("CSafeBorrowMod", manifest);
+
+        string runtimeSwift = swiftFiles["Runtime/DotSwiftObject.swift"];
+        Assert.Contains("internal protocol _DotSwiftObjectHandleProvider: AnyObject, Sendable", runtimeSwift);
+        Assert.Contains("internal struct _DotSwiftHandleLease", runtimeSwift);
+        Assert.Contains("internal final class _DotSwiftBorrowScope: @unchecked Sendable", runtimeSwift);
+        Assert.Contains("internal struct _DotSwiftObjectHandleState", runtimeSwift);
+
+        string baseSwift = swiftFiles["Objects/BaseHandle.swift"];
+        Assert.Contains("internal func _retainBorrowedHandle() throws -> UnsafeMutableRawPointer", baseSwift);
+        Assert.Contains("internal func _releaseBorrowedHandle()", baseSwift);
+        Assert.Contains("_handleState.activeBorrows += 1", baseSwift);
+        Assert.Contains("_handleState.activeBorrows -= 1", baseSwift);
+
+        string workerSwift = swiftFiles["Objects/Worker.swift"];
+        Assert.Contains("_handleState.activeBorrows > 0", workerSwift);
+        Assert.Contains("_handleState.deferredDispose =", workerSwift);
+        Assert.Contains("defer { __selfLease.release() }", workerSwift);
+        Assert.Contains("defer { __valLease.release() }", workerSwift);
+        Assert.Contains("defer { __borrowScope.releaseAll() }", workerSwift);
+        Assert.Contains("defer { __w._releaseBorrowedHandles() }", workerSwift);
+        Assert.DoesNotContain("_borrowHandle()", workerSwift);
+
+        GeneratorTestHarness.AssertSwiftTypeCheck(
+            "CSafeBorrowMod",
+            manifest,
+            swiftFiles,
+            "SafeBorrowConsumer.swift",
+            """
+            import Foundation
+
+            func checkSafeBorrow() async throws {
+                let a = try Worker()
+                let b = try Worker()
+                let batch = WorkerBatch(primary: a, peers: [a, b])
+                let c = try Worker(peer: a, batch: batch)
+                try c.setPeer(b)
+                try c.setBatch(batch)
+                _ = try c.ping(other: b)
+                _ = try await c.work(other: b, batch: batch)
+                for try await _ in c.stream(other: b, batch: batch) {}
+                try c.dispose()
+                try b.dispose()
+                try a.dispose()
+            }
+            """);
+    }
+
+    [Fact]
+    public void Runtime_ConcurrentDisposeAndBorrow_PreventsUseAfterFreeAndDeadlock()
+    {
+        string source = """
+            using System;
+            using System.Collections.Generic;
+            using DotSwift.Attributes;
+
+            [assembly: SwiftObject(typeof(Stress.Worker), DisposeOnDeinit = true)]
+
+            namespace Stress;
+
+            public sealed class WorkerListDto
+            {
+                public List<Worker> Workers { get; set; } = [];
+            }
+
+            public sealed class Worker : IDisposable
+            {
+                public Worker(int mode) { }
+                public Worker Peer { get; set; } = null!;
+                public int Work(int delayMicros) => delayMicros;
+                public int RunWithCallback(Action onInside) { onInside(); return 42; }
+                public int AcceptBatch(WorkerListDto batch) => batch.Workers.Count;
+                public void Dispose() { }
+            }
+            """;
+
+        var (diagnostics, _, manifestCs, outputCompilation) = GeneratorTestHarness.RunGeneratorWithCompilation(source);
+        GeneratorTestHarness.AssertNoErrors(diagnostics, outputCompilation);
+
+        var manifest = GeneratorTestHarness.ParseManifest(manifestCs);
+        var swiftFiles = SwiftCodeGenerator.GenerateSwiftFiles("CStressMod", manifest);
+        var worker = manifest.Objects.Single(o => o.Name == "Worker");
+
+        string ctorEp = worker.Constructors.Single().EntryPoint;
+        string workEp = worker.InstanceMethods.Single(m => m.SwiftMethodName == "work").EntryPoint;
+        string cbEp = worker.InstanceMethods.Single(m => m.SwiftMethodName == "runWithCallback").EntryPoint;
+        string batchEp = worker.InstanceMethods.Single(m => m.SwiftMethodName == "acceptBatch").EntryPoint;
+        string peerGetEp = worker.Properties.Single(p => p.Name == "peer").GetterEntryPoint!;
+        string peerSetEp = worker.Properties.Single(p => p.Name == "peer").SetterEntryPoint!;
+        string releaseEp = worker.ReleaseEntryPoint;
+        string disposeEp = worker.DisposeEntryPoint!;
+        string freeBufEp = manifest.FreeBufferEntryPoint;
+        string freeStrEp = manifest.FreeStringEntryPoint;
+        string allocBufEp = manifest.AllocBufferEntryPoint;
+        string bufType = $"{manifest.SymbolPrefix}_buffer";
+        string syncCbType = $"{manifest.SymbolPrefix}_sync_callback";
+
+        string cShim = $$"""
+            #include <stdatomic.h>
+            #include <stdint.h>
+            #include <stdlib.h>
+            #include <string.h>
+            #include <unistd.h>
+            #include <sched.h>
+            #include "CStressMod.h"
+
+            #define MAX_HANDLES 4096
+
+            static atomic_int g_next_id = 1;
+            static atomic_int g_state[MAX_HANDLES];       // 0=unused, 1=alive, 2=freed
+            static atomic_int g_mode[MAX_HANDLES];        // 0=normal, 1=throw_on_dispose, 2=gated_work
+            static atomic_int g_active_calls[MAX_HANDLES];
+            static atomic_int g_dispose_count[MAX_HANDLES];
+            static atomic_int g_uaf_detected = 0;
+            static atomic_int g_double_free_detected = 0;
+            static atomic_int g_gate_entered = 0;
+            static atomic_int g_gate_release = 0;
+
+            static int handle_to_id(void* handle) {
+                uintptr_t v = (uintptr_t)handle;
+                if (v == 0 || v >= MAX_HANDLES) {
+                    atomic_fetch_add(&g_uaf_detected, 1);
+                    return 0;
+                }
+                return (int)v;
+            }
+
+            static void verify_alive_enter(int id) {
+                if (id <= 0) return;
+                if (atomic_load(&g_state[id]) != 1) {
+                    atomic_fetch_add(&g_uaf_detected, 1);
+                }
+                atomic_fetch_add(&g_active_calls[id], 1);
+            }
+
+            static void verify_alive_exit(int id) {
+                if (id <= 0) return;
+                if (atomic_load(&g_state[id]) != 1) {
+                    atomic_fetch_add(&g_uaf_detected, 1);
+                }
+                atomic_fetch_sub(&g_active_calls[id], 1);
+            }
+
+            static {{bufType}} make_error_buffer(const char* type_name, const char* msg) {
+                int32_t tlen = (int32_t)strlen(type_name);
+                int32_t mlen = (int32_t)strlen(msg);
+                int32_t slen = 0;
+                int32_t total = 4 + tlen + 4 + mlen + 4 + slen;
+                uint8_t* data = (uint8_t*)malloc((size_t)total);
+                uint8_t* p = data;
+                memcpy(p, &tlen, 4); p += 4;
+                memcpy(p, type_name, (size_t)tlen); p += tlen;
+                memcpy(p, &mlen, 4); p += 4;
+                memcpy(p, msg, (size_t)mlen); p += mlen;
+                memcpy(p, &slen, 4);
+                {{bufType}} buf = { data, total };
+                return buf;
+            }
+
+            void {{freeStrEp}}(char* ptr) { free(ptr); }
+            void {{freeBufEp}}({{bufType}} buffer) { free(buffer.data); }
+            {{bufType}} {{allocBufEp}}(int32_t length) {
+                uint8_t* data = length > 0 ? (uint8_t*)malloc((size_t)length) : NULL;
+                {{bufType}} buf = { data, length };
+                return buf;
+            }
+
+            void* {{ctorEp}}(int32_t mode, {{bufType}}* out_error) {
+                (void)out_error;
+                int id = atomic_fetch_add(&g_next_id, 1);
+                if (id >= MAX_HANDLES) abort();
+                atomic_store(&g_mode[id], mode);
+                atomic_store(&g_active_calls[id], 0);
+                atomic_store(&g_dispose_count[id], 0);
+                atomic_store(&g_state[id], 1);
+                return (void*)(uintptr_t)id;
+            }
+
+            void {{releaseEp}}(void* handle) {
+                int id = handle_to_id(handle);
+                if (id <= 0) return;
+                if (atomic_load(&g_active_calls[id]) > 0) {
+                    atomic_fetch_add(&g_uaf_detected, 1);
+                }
+                int expected = 1;
+                if (!atomic_compare_exchange_strong(&g_state[id], &expected, 2)) {
+                    atomic_fetch_add(&g_double_free_detected, 1);
+                }
+            }
+
+            void {{disposeEp}}(void* handle, {{bufType}}* out_error) {
+                int id = handle_to_id(handle);
+                if (id <= 0) return;
+                if (atomic_load(&g_active_calls[id]) > 0) {
+                    atomic_fetch_add(&g_uaf_detected, 1);
+                }
+                int expected = 1;
+                if (!atomic_compare_exchange_strong(&g_state[id], &expected, 2)) {
+                    atomic_fetch_add(&g_double_free_detected, 1);
+                }
+                atomic_fetch_add(&g_dispose_count[id], 1);
+                if (atomic_load(&g_mode[id]) == 1 && out_error != NULL) {
+                    *out_error = make_error_buffer("System.InvalidOperationException", "Dispose failed");
+                }
+            }
+
+            void* {{peerGetEp}}(void* self_handle, {{bufType}}* out_error) {
+                (void)out_error;
+                int id = handle_to_id(self_handle);
+                verify_alive_enter(id);
+                void* ret = {{ctorEp}}(0, out_error);
+                verify_alive_exit(id);
+                return ret;
+            }
+
+            void {{peerSetEp}}(void* self_handle, void* value_handle, {{bufType}}* out_error) {
+                (void)out_error;
+                int sid = handle_to_id(self_handle);
+                int vid = handle_to_id(value_handle);
+                verify_alive_enter(sid);
+                verify_alive_enter(vid);
+                sched_yield();
+                verify_alive_exit(vid);
+                verify_alive_exit(sid);
+            }
+
+            int32_t {{workEp}}(void* self_handle, int32_t delay_micros, {{bufType}}* out_error) {
+                (void)out_error;
+                int id = handle_to_id(self_handle);
+                verify_alive_enter(id);
+                if (atomic_load(&g_mode[id]) == 2) {
+                    atomic_store(&g_gate_entered, 1);
+                    while (atomic_load(&g_gate_release) == 0) {
+                        usleep(100);
+                    }
+                } else if (delay_micros > 0) {
+                    usleep((useconds_t)delay_micros);
+                } else {
+                    sched_yield();
+                }
+                verify_alive_exit(id);
+                return id;
+            }
+
+            int32_t {{cbEp}}(void* self_handle, {{syncCbType}} cb, {{bufType}}* out_error) {
+                (void)out_error;
+                int id = handle_to_id(self_handle);
+                verify_alive_enter(id);
+                {{bufType}} res = { NULL, 0 };
+                uint8_t status = 0;
+                {{bufType}} err = { NULL, 0 };
+                cb.invoke(cb.context, NULL, 0, &res, &status, &err);
+                if (res.data) free(res.data);
+                if (err.data) free(err.data);
+                if (cb.release) cb.release(cb.context);
+                verify_alive_exit(id);
+                return 42;
+            }
+
+            int32_t {{batchEp}}(void* self_handle, const uint8_t* data, int32_t length, {{bufType}}* out_error) {
+                (void)out_error;
+                int sid = handle_to_id(self_handle);
+                verify_alive_enter(sid);
+                if (length < 4 || data == NULL) {
+                    verify_alive_exit(sid);
+                    return 0;
+                }
+                int32_t count = 0;
+                memcpy(&count, data, 4);
+                int ids[32];
+                int n = count < 32 ? count : 32;
+                for (int i = 0; i < n; i++) {
+                    int64_t raw = 0;
+                    memcpy(&raw, data + 4 + i * 8, 8);
+                    ids[i] = handle_to_id((void*)(uintptr_t)raw);
+                    verify_alive_enter(ids[i]);
+                }
+                sched_yield();
+                for (int i = n - 1; i >= 0; i--) {
+                    verify_alive_exit(ids[i]);
+                }
+                verify_alive_exit(sid);
+                return count;
+            }
+
+            // Test inspection helpers
+            int32_t stress_uaf_count(void) { return atomic_load(&g_uaf_detected); }
+            int32_t stress_double_free_count(void) { return atomic_load(&g_double_free_detected); }
+            int32_t stress_dispose_count_for(int32_t id) { return atomic_load(&g_dispose_count[id]); }
+            int32_t stress_gate_entered(void) { return atomic_load(&g_gate_entered); }
+            void stress_gate_open(void) { atomic_store(&g_gate_release, 1); }
+            """;
+
+        string mainSwift = """
+            import Foundation
+            import CStressMod
+
+            @_silgen_name("stress_uaf_count") func stressUafCount() -> Int32
+            @_silgen_name("stress_double_free_count") func stressDoubleFreeCount() -> Int32
+            @_silgen_name("stress_dispose_count_for") func stressDisposeCountFor(_ id: Int32) -> Int32
+            @_silgen_name("stress_gate_entered") func stressGateEntered() -> Int32
+            @_silgen_name("stress_gate_open") func stressGateOpen()
+
+            func fail(_ msg: String) -> Never {
+                fputs("FAILURE: \(msg)\n", stderr)
+                exit(1)
+            }
+
+            // 1. Deferred disposal ordering: dispose() while work() is active must defer C dispose until work() exits
+            do {
+                let gated = try Worker(mode: 2)
+                var gatedId: Int32 = 0
+                let group = DispatchGroup()
+                group.enter()
+                DispatchQueue.global(qos: .userInitiated).async {
+                    do {
+                        gatedId = try gated.work(delayMicros: 0)
+                    } catch {
+                        fail("Gated work unexpectedly threw: \(error)")
+                    }
+                    group.leave()
+                }
+
+                while stressGateEntered() == 0 {
+                    usleep(100)
+                }
+
+                // Concurrent dispose() must return without blocking and MUST NOT free handle yet
+                try gated.dispose()
+
+                // New calls must immediately throw ObjectDisposedException
+                do {
+                    _ = try gated.work(delayMicros: 0)
+                    fail("Expected ObjectDisposedException after dispose()")
+                } catch let err as DotSwiftError where err.typeName == "System.ObjectDisposedException" {
+                    // expected
+                } catch {
+                    fail("Unexpected error type: \(error)")
+                }
+
+                // Release gated worker and wait for completion
+                stressGateOpen()
+                group.wait()
+
+                if gatedId <= 0 { fail("Invalid gated handle id") }
+                if stressDisposeCountFor(gatedId) != 1 {
+                    fail("Expected deferred dispose count == 1 after work finished, got \(stressDisposeCountFor(gatedId))")
+                }
+            } catch {
+                fail("Test 1 threw: \(error)")
+            }
+
+            // 2. Re-entrant callback calling dispose() on the same thread must not deadlock
+            do {
+                let w = try Worker(mode: 0)
+                let id = try w.work(delayMicros: 0)
+                let res = try w.runWithCallback {
+                    try w.dispose()
+                }
+                if res != 42 { fail("Expected callback result 42, got \(res)") }
+                if stressDisposeCountFor(id) != 1 {
+                    fail("Expected re-entrant dispose count == 1, got \(stressDisposeCountFor(id))")
+                }
+            } catch {
+                fail("Test 2 threw: \(error)")
+            }
+
+            // 3. Synchronous dispose() propagates .NET Dispose() exception when idle
+            do {
+                let failing = try Worker(mode: 1)
+                do {
+                    try failing.dispose()
+                    fail("Expected failing dispose() to throw")
+                } catch let err as DotSwiftError where err.typeName == "System.InvalidOperationException" {
+                    // expected
+                }
+            } catch {
+                fail("Test 3 threw: \(error)")
+            }
+
+            // 4. Partial wire encoding failure must release earlier borrowed handles cleanly
+            do {
+                let host = try Worker(mode: 0)
+                let live1 = try Worker(mode: 0)
+                let live1Id = try live1.work(delayMicros: 0)
+                let disposed2 = try Worker(mode: 0)
+                try disposed2.dispose()
+
+                let batch = WorkerListDto(workers: [live1, disposed2])
+                do {
+                    _ = try host.acceptBatch(batch: batch)
+                    fail("Expected acceptBatch with disposed peer to throw")
+                } catch let err as DotSwiftError where err.typeName == "System.ObjectDisposedException" {
+                    // expected
+                }
+
+                // live1 must not have a leaked borrow; dispose() should run synchronously right now
+                try live1.dispose()
+                if stressDisposeCountFor(live1Id) != 1 {
+                    fail("live1 borrow leaked; dispose count was \(stressDisposeCountFor(live1Id))")
+                }
+                try host.dispose()
+            } catch {
+                fail("Test 4 threw: \(error)")
+            }
+
+            // 5. High-contention concurrent stress test (methods, object property setters, wire DTO batches vs concurrent dispose())
+            do {
+                let queue = DispatchQueue.global(qos: .userInteractive)
+                for _ in 0..<250 {
+                    let target = try Worker(mode: 0)
+                    let helper = try Worker(mode: 0)
+                    let targetId = try target.work(delayMicros: 0)
+                    let group = DispatchGroup()
+
+                    for t in 0..<4 {
+                        group.enter()
+                        queue.async {
+                            for _ in 0..<8 {
+                                do {
+                                    switch t {
+                                    case 0:
+                                        _ = try target.work(delayMicros: 5)
+                                    case 1:
+                                        try target.setPeer(helper)
+                                    case 2:
+                                        try helper.setPeer(target)
+                                    default:
+                                        _ = try helper.acceptBatch(batch: WorkerListDto(workers: [target, helper]))
+                                    }
+                                } catch let err as DotSwiftError where err.typeName == "System.ObjectDisposedException" {
+                                    break
+                                } catch {
+                                    fail("Unexpected stress error: \(error)")
+                                }
+                            }
+                            group.leave()
+                        }
+                    }
+
+                    for _ in 0..<2 {
+                        group.enter()
+                        queue.async {
+                            usleep(2)
+                            do {
+                                try target.dispose()
+                            } catch {
+                                fail("Concurrent dispose() threw unexpectedly: \(error)")
+                            }
+                            group.leave()
+                        }
+                    }
+
+                    group.wait()
+                    if stressDisposeCountFor(targetId) != 1 {
+                        fail("Expected target dispose count == 1, got \(stressDisposeCountFor(targetId))")
+                    }
+                    try helper.dispose()
+                }
+            } catch {
+                fail("Test 5 threw: \(error)")
+            }
+
+            if stressUafCount() != 0 {
+                fail("Detected \(stressUafCount()) use-after-free events!")
+            }
+            if stressDoubleFreeCount() != 0 {
+                fail("Detected \(stressDoubleFreeCount()) double-free events!")
+            }
+            print("ALL_STRESS_TESTS_PASSED")
+            """;
+
+        GeneratorTestHarness.AssertSwiftRuntimeExecution(
+            "CStressMod",
+            manifest,
+            swiftFiles,
+            cShim,
+            mainSwift);
+    }
 }

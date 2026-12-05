@@ -141,6 +141,10 @@ internal static class SwiftCallbackEmitter
             {
                 sb.AppendLine($"{indent}                let __ret = {callExpr}");
                 sb.AppendLine($"{indent}                var __w = DotSwiftWireWriter()");
+                if (catalog.TypeWriteCanThrow(returnType))
+                {
+                    sb.AppendLine($"{indent}                defer {{ __w._releaseBorrowedHandles() }}");
+                }
                 SwiftWireCodecEmitter.EmitWriteValue(sb, returnType, "__ret", "__w", indent + "                ", catalog, ref tempId);
                 sb.AppendLine($"{indent}                __completion.succeed(bytes: __w.bytes)");
             }
@@ -190,6 +194,10 @@ internal static class SwiftCallbackEmitter
             {
                 sb.AppendLine($"{indent}            let __ret = {callExpr}");
                 sb.AppendLine($"{indent}            var __w = DotSwiftWireWriter()");
+                if (catalog.TypeWriteCanThrow(returnType))
+                {
+                    sb.AppendLine($"{indent}            defer {{ __w._releaseBorrowedHandles() }}");
+                }
                 SwiftWireCodecEmitter.EmitWriteValue(sb, returnType, "__ret", "__w", indent + "            ", catalog, ref tempId);
                 sb.AppendLine($"{indent}            outResult?.pointee = _dotSwiftAllocNativeBuffer(__w.bytes)");
             }
@@ -240,6 +248,10 @@ internal static class SwiftCallbackEmitter
                     sb.AppendLine($"                case {property.GetterMethodId.Value}:");
                     sb.AppendLine($"                    let __ret = try __box.value.{SwiftFormatting.EscapeIdentifier(property.Name)}");
                     sb.AppendLine("                    var __w = DotSwiftWireWriter()");
+                    if (catalog.TypeWriteCanThrow(property.Type))
+                    {
+                        sb.AppendLine("                    defer { __w._releaseBorrowedHandles() }");
+                    }
                     SwiftWireCodecEmitter.EmitWriteValue(sb, property.Type, "__ret", "__w", "                    ", catalog, ref tempId);
                     sb.AppendLine("                    outResult?.pointee = _dotSwiftAllocNativeBuffer(__w.bytes)");
                 }
@@ -280,6 +292,10 @@ internal static class SwiftCallbackEmitter
                 {
                     sb.AppendLine($"                    let __ret = {callExpr}");
                     sb.AppendLine("                    var __w = DotSwiftWireWriter()");
+                    if (catalog.TypeWriteCanThrow(method.ReturnType))
+                    {
+                        sb.AppendLine("                    defer { __w._releaseBorrowedHandles() }");
+                    }
                     SwiftWireCodecEmitter.EmitWriteValue(sb, method.ReturnType, "__ret", "__w", "                    ", catalog, ref tempId);
                     sb.AppendLine("                    outResult?.pointee = _dotSwiftAllocNativeBuffer(__w.bytes)");
                 }
@@ -345,6 +361,10 @@ internal static class SwiftCallbackEmitter
                 {
                     sb.AppendLine($"                        let __ret = {callExpr}");
                     sb.AppendLine("                        var __w = DotSwiftWireWriter()");
+                    if (catalog.TypeWriteCanThrow(method.ReturnType))
+                    {
+                        sb.AppendLine("                        defer { __w._releaseBorrowedHandles() }");
+                    }
                     SwiftWireCodecEmitter.EmitWriteValue(sb, method.ReturnType, "__ret", "__w", "                        ", catalog, ref tempId);
                     sb.AppendLine("                        __completion.succeed(bytes: __w.bytes)");
                 }

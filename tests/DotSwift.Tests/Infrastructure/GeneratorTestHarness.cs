@@ -158,4 +158,126 @@ internal static class GeneratorTestHarness
             }
         }
     }
+
+    public static void AssertSwiftRuntimeExecution(
+        string cModuleName,
+        ExportManifest manifest,
+        Dictionary<string, string> swiftFiles,
+        string cShimSource,
+        string mainSwiftSource)
+    {
+        if (!OperatingSystem.IsMacOS() || !File.Exists("/usr/bin/swiftc") || !File.Exists("/usr/bin/clang"))
+        {
+            return;
+        }
+
+        string tempDir = Path.Combine(Path.GetTempPath(), $"dotswift-swiftrun-{Guid.NewGuid():N}");
+        try
+        {
+            string cModuleDir = Path.Combine(tempDir, cModuleName);
+            Directory.CreateDirectory(cModuleDir);
+            string headerContent = CHeaderGenerator.GenerateHeader(cModuleName, manifest);
+            File.WriteAllText(Path.Combine(cModuleDir, $"{cModuleName}.h"), headerContent);
+            File.WriteAllText(
+                Path.Combine(cModuleDir, "module.modulemap"),
+                $"module {cModuleName} {{\n    header \"{cModuleName}.h\"\n    export *\n}}\n");
+
+            string shimCPath = Path.Combine(tempDir, "shim.c");
+            string shimObjPath = Path.Combine(tempDir, "shim.o");
+            File.WriteAllText(shimCPath, cShimSource);
+
+            var clangStartInfo = new ProcessStartInfo
+            {
+                FileName = "/usr/bin/clang",
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false
+            };
+            clangStartInfo.ArgumentList.Add("-std=c11");
+            clangStartInfo.ArgumentList.Add("-O2");
+            clangStartInfo.ArgumentList.Add("-I");
+            clangStartInfo.ArgumentList.Add(cModuleDir);
+            clangStartInfo.ArgumentList.Add("-c");
+            clangStartInfo.ArgumentList.Add(shimCPath);
+            clangStartInfo.ArgumentList.Add("-o");
+            clangStartInfo.ArgumentList.Add(shimObjPath);
+
+            using (var clangProc = Process.Start(clangStartInfo)!)
+            {
+                string clangErr = clangProc.StandardError.ReadToEnd();
+                string clangOut = clangProc.StandardOutput.ReadToEnd();
+                clangProc.WaitForExit();
+                Assert.True(clangProc.ExitCode == 0, $"clang failed (exit {clangProc.ExitCode}):\n{clangErr}\n{clangOut}");
+            }
+
+            var swiftPaths = new List<string>();
+            foreach (var (relativePath, content) in swiftFiles)
+            {
+                string fullPath = Path.Combine(tempDir, "Sources", relativePath);
+                Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
+                File.WriteAllText(fullPath, content);
+                swiftPaths.Add(fullPath);
+            }
+
+            string mainPath = Path.Combine(tempDir, "Sources", "main.swift");
+            File.WriteAllText(mainPath, mainSwiftSource);
+            swiftPaths.Add(mainPath);
+
+            string exePath = Path.Combine(tempDir, "test_runner");
+            var swiftStartInfo = new ProcessStartInfo
+            {
+                FileName = "/usr/bin/swiftc",
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false
+            };
+            swiftStartInfo.ArgumentList.Add("-swift-version");
+            swiftStartInfo.ArgumentList.Add("5");
+            swiftStartInfo.ArgumentList.Add("-strict-concurrency=complete");
+            swiftStartInfo.ArgumentList.Add("-I");
+            swiftStartInfo.ArgumentList.Add(cModuleDir);
+            foreach (string path in swiftPaths)
+            {
+                swiftStartInfo.ArgumentList.Add(path);
+            }
+            swiftStartInfo.ArgumentList.Add(shimObjPath);
+            swiftStartInfo.ArgumentList.Add("-o");
+            swiftStartInfo.ArgumentList.Add(exePath);
+
+            using (var swiftProc = Process.Start(swiftStartInfo)!)
+            {
+                string swiftErr = swiftProc.StandardError.ReadToEnd();
+                string swiftOut = swiftProc.StandardOutput.ReadToEnd();
+                swiftProc.WaitForExit();
+                Assert.True(swiftProc.ExitCode == 0, $"swiftc build failed (exit {swiftProc.ExitCode}):\n{swiftErr}\n{swiftOut}");
+            }
+
+            var runStartInfo = new ProcessStartInfo
+            {
+                FileName = exePath,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false
+            };
+            using (var runProc = Process.Start(runStartInfo)!)
+            {
+                string runErr = runProc.StandardError.ReadToEnd();
+                string runOut = runProc.StandardOutput.ReadToEnd();
+                bool exited = runProc.WaitForExit(30_000);
+                if (!exited)
+                {
+                    runProc.Kill(entireProcessTree: true);
+                    Assert.Fail($"Swift runtime test timed out (possible deadlock).\nstdout:\n{runOut}\nstderr:\n{runErr}");
+                }
+                Assert.True(runProc.ExitCode == 0, $"Swift runtime test failed (exit {runProc.ExitCode}):\nstdout:\n{runOut}\nstderr:\n{runErr}");
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
 }

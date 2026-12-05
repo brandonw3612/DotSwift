@@ -253,15 +253,16 @@ internal static class SwiftObjectEmitter
         sb.AppendLine();
         sb.AppendLine($"internal final class {proxyName}: {protocolName}, _DotSwiftObjectHandleProvider, @unchecked Sendable {{");
         sb.AppendLine("    private let _lock = NSLock()");
-        sb.AppendLine("    private var _handle: UnsafeMutableRawPointer?");
+        sb.AppendLine("    private var _handleState = _DotSwiftObjectHandleState()");
         sb.AppendLine();
         sb.AppendLine("    internal init(_dotSwiftHandle handle: UnsafeMutableRawPointer) {");
-        sb.AppendLine("        self._handle = handle");
+        sb.AppendLine("        self._handleState = _DotSwiftObjectHandleState(handle: handle)");
         sb.AppendLine("    }");
         sb.AppendLine();
-        EmitBorrowHandleMethod(sb, exportedObject.Name);
+        string proxyReleaseStatement = $"{exportedObject.ReleaseEntryPoint}(h)";
+        EmitBorrowHandleMethods(sb, exportedObject.Name, proxyReleaseStatement);
         sb.AppendLine();
-        EmitDeinit(sb, $"{exportedObject.ReleaseEntryPoint}(h)");
+        EmitDeinit(sb, proxyReleaseStatement);
 
         if (exportedObject.IsDisposable && !string.IsNullOrEmpty(exportedObject.DisposeEntryPoint))
         {
@@ -360,13 +361,13 @@ internal static class SwiftObjectEmitter
         if (!hasBase)
         {
             sb.AppendLine("    internal let _lock = NSLock()");
-            sb.AppendLine("    internal var _handle: UnsafeMutableRawPointer?");
+            sb.AppendLine("    internal var _handleState = _DotSwiftObjectHandleState()");
             if (exportedObject.HasExportedSubtypes)
             {
                 sb.AppendLine("    internal let _releaseFn: @convention(c) (UnsafeMutableRawPointer?) -> Void");
                 sb.AppendLine();
                 sb.AppendLine("    internal init(_dotSwiftHandle handle: UnsafeMutableRawPointer, _releaseFn releaseFn: @escaping @convention(c) (UnsafeMutableRawPointer?) -> Void) {");
-                sb.AppendLine("        self._handle = handle");
+                sb.AppendLine("        self._handleState = _DotSwiftObjectHandleState(handle: handle)");
                 sb.AppendLine("        self._releaseFn = releaseFn");
                 sb.AppendLine("    }");
                 sb.AppendLine();
@@ -378,13 +379,16 @@ internal static class SwiftObjectEmitter
             {
                 sb.AppendLine();
                 sb.AppendLine("    internal init(_dotSwiftHandle handle: UnsafeMutableRawPointer) {");
-                sb.AppendLine("        self._handle = handle");
+                sb.AppendLine("        self._handleState = _DotSwiftObjectHandleState(handle: handle)");
                 sb.AppendLine("    }");
             }
+            string releaseStatement = exportedObject.HasExportedSubtypes
+                ? "_releaseFn(h)"
+                : $"{exportedObject.ReleaseEntryPoint}(h)";
             sb.AppendLine();
-            EmitBorrowHandleMethod(sb, exportedObject.Name);
+            EmitBorrowHandleMethods(sb, exportedObject.Name, releaseStatement);
             sb.AppendLine();
-            EmitDeinit(sb, exportedObject.HasExportedSubtypes ? "_releaseFn(h)" : $"{exportedObject.ReleaseEntryPoint}(h)");
+            EmitDeinit(sb, releaseStatement);
         }
         else if (exportedObject.HasExportedSubtypes)
         {
@@ -405,24 +409,49 @@ internal static class SwiftObjectEmitter
     }
 
     /// <summary>
-    /// Emits the thread-safe <c>_borrowHandle()</c> method throwing <c>System.ObjectDisposedException</c> if already disposed.
+    /// Emits the thread-safe, reference-counted <c>_retainBorrowedHandle()</c> and <c>_releaseBorrowedHandle()</c>
+    /// methods that prevent concurrent <c>dispose()</c> calls from freeing the underlying <c>GCHandle</c> while
+    /// any C ABI call is in flight.
     /// </summary>
     /// <param name="sb">The destination Swift source builder.</param>
     /// <param name="objectName">The Swift type name included in the disposed error message.</param>
-    private static void EmitBorrowHandleMethod(StringBuilder sb, string objectName)
+    /// <param name="releaseStatement">Fallback C ABI release statement when no deferred dispose closure is set.</param>
+    private static void EmitBorrowHandleMethods(StringBuilder sb, string objectName, string releaseStatement)
     {
-        sb.AppendLine("    internal func _borrowHandle() throws -> UnsafeMutableRawPointer {");
+        sb.AppendLine("    internal func _retainBorrowedHandle() throws -> UnsafeMutableRawPointer {");
         sb.AppendLine("        _lock.lock()");
         sb.AppendLine("        defer { _lock.unlock() }");
-        sb.AppendLine("        guard let h = _handle else {");
+        sb.AppendLine("        guard !_handleState.isDisposed, let h = _handleState.handle else {");
         sb.AppendLine($"            throw DotSwiftError(typeName: \"System.ObjectDisposedException\", message: \"{objectName} has already been disposed.\")");
         sb.AppendLine("        }");
+        sb.AppendLine("        _handleState.activeBorrows += 1");
         sb.AppendLine("        return h");
+        sb.AppendLine("    }");
+        sb.AppendLine();
+        sb.AppendLine("    internal func _releaseBorrowedHandle() {");
+        sb.AppendLine("        _lock.lock()");
+        sb.AppendLine("        _handleState.activeBorrows -= 1");
+        sb.AppendLine("        var handleToCleanup: UnsafeMutableRawPointer?");
+        sb.AppendLine("        var cleanupFn: (@Sendable (UnsafeMutableRawPointer) -> Void)?");
+        sb.AppendLine("        if _handleState.activeBorrows == 0 && _handleState.isDisposed {");
+        sb.AppendLine("            handleToCleanup = _handleState.handle");
+        sb.AppendLine("            _handleState.handle = nil");
+        sb.AppendLine("            cleanupFn = _handleState.deferredDispose");
+        sb.AppendLine("            _handleState.deferredDispose = nil");
+        sb.AppendLine("        }");
+        sb.AppendLine("        _lock.unlock()");
+        sb.AppendLine("        if let h = handleToCleanup {");
+        sb.AppendLine("            if let cleanup = cleanupFn {");
+        sb.AppendLine("                cleanup(h)");
+        sb.AppendLine("            } else {");
+        sb.AppendLine($"                {releaseStatement}");
+        sb.AppendLine("            }");
+        sb.AppendLine("        }");
         sb.AppendLine("    }");
     }
 
     /// <summary>
-    /// Emits the Swift <c>deinit</c> block that atomically takes ownership of <c>_handle</c> and releases it via C ABI.
+    /// Emits the Swift <c>deinit</c> block that atomically takes ownership of the handle and releases it via C ABI.
     /// </summary>
     /// <param name="sb">The destination Swift source builder.</param>
     /// <param name="releaseStatement">The C ABI release invocation executed when <c>h</c> is non-nil.</param>
@@ -430,18 +459,25 @@ internal static class SwiftObjectEmitter
     {
         sb.AppendLine("    deinit {");
         sb.AppendLine("        _lock.lock()");
-        sb.AppendLine("        let h = _handle");
-        sb.AppendLine("        _handle = nil");
+        sb.AppendLine("        let h = _handleState.handle");
+        sb.AppendLine("        _handleState.handle = nil");
+        sb.AppendLine("        let cleanup = _handleState.deferredDispose");
+        sb.AppendLine("        _handleState.deferredDispose = nil");
         sb.AppendLine("        _lock.unlock()");
         sb.AppendLine("        if let h = h {");
-        sb.AppendLine($"            {releaseStatement}");
+        sb.AppendLine("            if let cleanup = cleanup {");
+        sb.AppendLine("                cleanup(h)");
+        sb.AppendLine("            } else {");
+        sb.AppendLine($"                {releaseStatement}");
+        sb.AppendLine("            }");
         sb.AppendLine("        }");
         sb.AppendLine("    }");
     }
 
     /// <summary>
-    /// Emits the public throwing <c>dispose()</c> method that atomically clears <c>_handle</c>
-    /// and invokes the .NET <see cref="IDisposable.Dispose"/> entry point.
+    /// Emits the public throwing <c>dispose()</c> method that atomically marks the object disposed
+    /// and invokes the .NET <see cref="IDisposable.Dispose"/> entry point immediately if no borrows are active,
+    /// or defers the C ABI disposal until the last active borrow completes.
     /// </summary>
     /// <param name="sb">The destination Swift source builder.</param>
     /// <param name="manifest">The export manifest providing buffer type and free entry point names.</param>
@@ -451,10 +487,28 @@ internal static class SwiftObjectEmitter
         string bufferType = $"{manifest.SymbolPrefix}_buffer";
         sb.AppendLine("    public func dispose() throws {");
         sb.AppendLine("        _lock.lock()");
-        sb.AppendLine("        let h = _handle");
-        sb.AppendLine("        _handle = nil");
+        sb.AppendLine("        if _handleState.isDisposed {");
+        sb.AppendLine("            _lock.unlock()");
+        sb.AppendLine("            return");
+        sb.AppendLine("        }");
+        sb.AppendLine("        _handleState.isDisposed = true");
+        sb.AppendLine("        guard let h = _handleState.handle else {");
+        sb.AppendLine("            _lock.unlock()");
+        sb.AppendLine("            return");
+        sb.AppendLine("        }");
+        sb.AppendLine("        if _handleState.activeBorrows > 0 {");
+        sb.AppendLine("            _handleState.deferredDispose = { rawHandle in");
+        sb.AppendLine($"                var __err = {bufferType}(data: nil, length: 0)");
+        sb.AppendLine($"                {disposeEntryPoint}(rawHandle, &__err)");
+        sb.AppendLine("                if __err.data != nil {");
+        sb.AppendLine($"                    {manifest.FreeBufferEntryPoint}(__err)");
+        sb.AppendLine("                }");
+        sb.AppendLine("            }");
+        sb.AppendLine("            _lock.unlock()");
+        sb.AppendLine("            return");
+        sb.AppendLine("        }");
+        sb.AppendLine("        _handleState.handle = nil");
         sb.AppendLine("        _lock.unlock()");
-        sb.AppendLine("        guard let h = h else { return }");
         sb.AppendLine($"        var __err = {bufferType}(data: nil, length: 0)");
         sb.AppendLine($"        {disposeEntryPoint}(h, &__err)");
         SwiftMethodEmitter.EmitSyncErrorCheck(sb, manifest, "        ", noThrow: false);
@@ -530,7 +584,8 @@ internal static class SwiftObjectEmitter
         SwiftFormatting.EmitDocComment(sb, constructor.Doc, "    ");
         sb.AppendLine($"    {initKeyword}({swiftParams}) throws {{");
 
-        var wireWriterVars = SwiftMethodEmitter.EmitWireWriters(
+        var borrowedObjects = SwiftMethodEmitter.EmitBorrowObjectParameterLeases(sb, constructor.Parameters, "        ");
+        var wireBufferExprs = SwiftMethodEmitter.EmitWireWriters(
             sb, constructor.Parameters, "        ", wrapThrowingWritesWithFatalError: false, catalog, ref tempId);
         var boxedCallbacks = SwiftMethodEmitter.EmitBoxCallbackParameters(
             sb, manifest, constructor.Parameters, "        ", catalog, ref tempId);
@@ -549,8 +604,8 @@ internal static class SwiftObjectEmitter
         int openClosures = SwiftMethodEmitter.OpenParameterClosures(
             sb,
             constructor.Parameters,
-            wireWriterVars,
-            borrowedObjectHandleVars: null,
+            wireBufferExprs,
+            borrowedObjectHandleVars: borrowedObjects,
             boxedCallbackVars: boxedCallbacks,
             callArgs,
             ref indentLevel,
@@ -585,12 +640,12 @@ internal static class SwiftObjectEmitter
         }
         else if (exportedObject.HasExportedSubtypes)
         {
-            sb.AppendLine($"        self._handle = {handleVar}");
+            sb.AppendLine($"        self._handleState = _DotSwiftObjectHandleState(handle: {handleVar})");
             sb.AppendLine($"        self._releaseFn = {exportedObject.ReleaseEntryPoint}");
         }
         else
         {
-            sb.AppendLine($"        self._handle = {handleVar}");
+            sb.AppendLine($"        self._handleState = _DotSwiftObjectHandleState(handle: {handleVar})");
         }
 
         sb.AppendLine("    }");
@@ -618,16 +673,17 @@ internal static class SwiftObjectEmitter
         string propertyName = SwiftFormatting.EscapeIdentifier(property.Name);
         string bufferType = $"{manifest.SymbolPrefix}_buffer";
         string accessPrefix = protocolSelfTypeName is not null ? string.Empty : "public ";
-        string selfBorrow = SwiftFormatting.FormatSelfBorrowExpression(protocolSelfTypeName);
+        string selfBorrowLease = SwiftFormatting.FormatSelfBorrowLeaseExpression(protocolSelfTypeName);
 
         if (!property.OmitGetter)
         {
             SwiftFormatting.EmitDocComment(sb, property.Doc, "    ");
             sb.AppendLine($"    {accessPrefix}var {propertyName}: {swiftType} {{");
             sb.AppendLine("        get throws {");
-            sb.AppendLine($"            let __selfHandle = {selfBorrow}");
+            sb.AppendLine($"            let __selfLease = {selfBorrowLease}");
+            sb.AppendLine("            defer { __selfLease.release() }");
             sb.AppendLine($"            var __err = {bufferType}(data: nil, length: 0)");
-            SwiftMethodEmitter.EmitSyncReturnHandling(sb, manifest, property.Type, $"{property.GetterEntryPoint}(__selfHandle, &__err)", "            ", noThrow: false, ref tempId);
+            SwiftMethodEmitter.EmitSyncReturnHandling(sb, manifest, property.Type, $"{property.GetterEntryPoint}(__selfLease.pointer, &__err)", "            ", noThrow: false, ref tempId);
             sb.AppendLine("        }");
             sb.AppendLine("    }");
         }
@@ -641,36 +697,48 @@ internal static class SwiftObjectEmitter
 
             string escapingPrefix = property.Type.Kind == "Delegate" ? "@escaping " : string.Empty;
             sb.AppendLine($"    {accessPrefix}func set{SwiftFormatting.ToUpperCamelCase(property.Name)}(_ value: {escapingPrefix}{swiftType}) throws {{");
-            sb.AppendLine($"        let __selfHandle = {selfBorrow}");
+            sb.AppendLine($"        let __selfLease = {selfBorrowLease}");
+            sb.AppendLine("        defer { __selfLease.release() }");
             sb.AppendLine($"        var __err = {bufferType}(data: nil, length: 0)");
 
             if (property.Type.UsesBinaryWire)
             {
                 sb.AppendLine("        var __w = DotSwiftWireWriter()");
+                if (catalog.TypeWriteCanThrow(property.Type))
+                {
+                    sb.AppendLine("        defer { __w._releaseBorrowedHandles() }");
+                }
                 SwiftWireCodecEmitter.EmitWriteValue(sb, property.Type, "value", "__w", "        ", catalog, ref tempId);
                 sb.AppendLine("        try __w.bytes.withUnsafeBufferPointer { __buf in");
-                sb.AppendLine($"            {property.SetterEntryPoint}(__selfHandle, __buf.baseAddress, Int32(__buf.count), &__err)");
+                sb.AppendLine($"            {property.SetterEntryPoint}(__selfLease.pointer, __buf.baseAddress, Int32(__buf.count), &__err)");
                 SwiftMethodEmitter.EmitSyncErrorCheck(sb, manifest, "            ", noThrow: false);
                 sb.AppendLine("        }");
             }
             else if (property.Type.Kind == "String")
             {
                 sb.AppendLine("        try value.withCString { __c_val in");
-                sb.AppendLine($"            {property.SetterEntryPoint}(__selfHandle, __c_val, &__err)");
+                sb.AppendLine($"            {property.SetterEntryPoint}(__selfLease.pointer, __c_val, &__err)");
                 SwiftMethodEmitter.EmitSyncErrorCheck(sb, manifest, "            ", noThrow: false);
                 sb.AppendLine("        }");
             }
             else if (property.Type.Kind == "Delegate")
             {
                 SwiftCallbackEmitter.EmitBoxDelegateStatements(sb, manifest, property.Type, "value", "__cb_val", "        ", catalog, ref tempId);
-                sb.AppendLine($"        {property.SetterEntryPoint}(__selfHandle, __cb_val, &__err)");
+                sb.AppendLine($"        {property.SetterEntryPoint}(__selfLease.pointer, __cb_val, &__err)");
                 SwiftMethodEmitter.EmitSyncErrorCheck(sb, manifest, "        ", noThrow: false);
             }
             else if (property.Type.Kind == "CallbackInterface")
             {
                 string helperName = SwiftFormatting.SanitizeHelperName(property.Type.Name!);
                 sb.AppendLine($"        let __cb_val = _dotSwiftBox_{helperName}(value)");
-                sb.AppendLine($"        {property.SetterEntryPoint}(__selfHandle, __cb_val, &__err)");
+                sb.AppendLine($"        {property.SetterEntryPoint}(__selfLease.pointer, __cb_val, &__err)");
+                SwiftMethodEmitter.EmitSyncErrorCheck(sb, manifest, "        ", noThrow: false);
+            }
+            else if (property.Type.Kind == "Object")
+            {
+                sb.AppendLine($"        let __valLease = {SwiftFormatting.FormatBorrowHandleLeaseExpression(property.Type, "value")}");
+                sb.AppendLine("        defer { __valLease.release() }");
+                sb.AppendLine($"        {property.SetterEntryPoint}(__selfLease.pointer, __valLease.pointer, &__err)");
                 SwiftMethodEmitter.EmitSyncErrorCheck(sb, manifest, "        ", noThrow: false);
             }
             else
@@ -679,10 +747,9 @@ internal static class SwiftObjectEmitter
                 {
                     "Bool" => "value ? 1 : 0",
                     "Enum" => "value.rawValue",
-                    "Object" => SwiftFormatting.FormatBorrowHandleExpression(property.Type, "value"),
                     _ => "value"
                 };
-                sb.AppendLine($"        {property.SetterEntryPoint}(__selfHandle, {valueArg}, &__err)");
+                sb.AppendLine($"        {property.SetterEntryPoint}(__selfLease.pointer, {valueArg}, &__err)");
                 SwiftMethodEmitter.EmitSyncErrorCheck(sb, manifest, "        ", noThrow: false);
             }
 

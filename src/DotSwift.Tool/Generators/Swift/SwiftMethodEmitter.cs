@@ -46,7 +46,8 @@ internal static class SwiftMethodEmitter
 
     /// <summary>
     /// Emits <c>DotSwiftWireWriter</c> allocations and serialization calls for every binary-wire parameter,
-    /// optionally wrapping throwing writes in a <c>do/catch { fatalError(...) }</c> block for <c>NoThrow</c> methods.
+    /// registering <c>defer { __w_i._releaseBorrowedHandles() }</c> whenever nested stateful object handles
+    /// may be borrowed, and optionally adopting those borrows into a shared <c>_DotSwiftBorrowScope</c>.
     /// </summary>
     /// <param name="sb">The destination Swift source builder.</param>
     /// <param name="parameters">The parameter list to scan for binary-wire arguments.</param>
@@ -54,25 +55,34 @@ internal static class SwiftMethodEmitter
     /// <param name="wrapThrowingWritesWithFatalError">Whether to wrap throwing writes inside a non-throwing function.</param>
     /// <param name="catalog">Type catalog used to check whether a parameter's wire write can throw.</param>
     /// <param name="tempId">Counter for unique temporary Swift variable names.</param>
-    /// <returns>A map from parameter index to its generated <c>DotSwiftWireWriter</c> variable name.</returns>
+    /// <param name="adoptIntoScopeVar">Optional <c>_DotSwiftBorrowScope</c> variable name that takes ownership of borrowed handles.</param>
+    /// <param name="detachImmutableBytes">Whether to snapshot <c>bytes</c> into an immutable <c>let</c> binding for Sendable async closures.</param>
+    /// <returns>A map from parameter index to its Swift byte-array expression (<c>__w_i.bytes</c> or <c>__wBytes_i</c>).</returns>
     public static Dictionary<int, string> EmitWireWriters(
         StringBuilder sb,
         IReadOnlyList<ExportedParameterManifest> parameters,
         string indent,
         bool wrapThrowingWritesWithFatalError,
         SwiftTypeCatalog catalog,
-        ref int tempId)
+        ref int tempId,
+        string? adoptIntoScopeVar = null,
+        bool detachImmutableBytes = false)
     {
-        var wireWriterVars = new Dictionary<int, string>();
+        var wireBufferExprs = new Dictionary<int, string>();
         for (int i = 0; i < parameters.Count; i++)
         {
             var parameter = parameters[i];
             if (!parameter.Type.UsesBinaryWire) continue;
 
             string writerVar = $"__w_{i}";
-            wireWriterVars[i] = writerVar;
+            bool canBorrowObjects = catalog.TypeWriteCanThrow(parameter.Type);
             sb.AppendLine($"{indent}var {writerVar} = DotSwiftWireWriter()");
-            if (wrapThrowingWritesWithFatalError && catalog.TypeWriteCanThrow(parameter.Type))
+            if (canBorrowObjects)
+            {
+                sb.AppendLine($"{indent}defer {{ {writerVar}._releaseBorrowedHandles() }}");
+            }
+
+            if (wrapThrowingWritesWithFatalError && canBorrowObjects)
             {
                 sb.AppendLine($"{indent}do {{");
                 SwiftWireCodecEmitter.EmitWriteValue(sb, parameter.Type, SwiftFormatting.EscapeIdentifier(parameter.Name), writerVar, indent + "    ", catalog, ref tempId);
@@ -84,8 +94,51 @@ internal static class SwiftMethodEmitter
             {
                 SwiftWireCodecEmitter.EmitWriteValue(sb, parameter.Type, SwiftFormatting.EscapeIdentifier(parameter.Name), writerVar, indent, catalog, ref tempId);
             }
+
+            if (canBorrowObjects && !string.IsNullOrEmpty(adoptIntoScopeVar))
+            {
+                sb.AppendLine($"{indent}{adoptIntoScopeVar}.adopt(from: &{writerVar})");
+            }
+
+            if (detachImmutableBytes)
+            {
+                string bytesVar = $"__wBytes_{i}";
+                sb.AppendLine($"{indent}let {bytesVar} = {writerVar}.bytes");
+                wireBufferExprs[i] = bytesVar;
+            }
+            else
+            {
+                wireBufferExprs[i] = $"{writerVar}.bytes";
+            }
         }
-        return wireWriterVars;
+        return wireBufferExprs;
+    }
+
+    /// <summary>
+    /// Emits upfront scoped <c>_DotSwiftHandleLease</c> bindings (with <c>defer { lease.release() }</c>)
+    /// for all top-level <c>Object</c> parameters in synchronous methods and constructors.
+    /// </summary>
+    /// <param name="sb">The destination Swift source builder.</param>
+    /// <param name="parameters">The parameter list.</param>
+    /// <param name="indent">Leading whitespace indentation.</param>
+    /// <returns>A map from parameter index to its raw handle pointer expression (<c>__objLease_i.pointer</c>).</returns>
+    public static Dictionary<int, string> EmitBorrowObjectParameterLeases(
+        StringBuilder sb,
+        IReadOnlyList<ExportedParameterManifest> parameters,
+        string indent)
+    {
+        var handleVars = new Dictionary<int, string>();
+        for (int i = 0; i < parameters.Count; i++)
+        {
+            var parameter = parameters[i];
+            if (parameter.Type.Kind != "Object") continue;
+
+            string leaseVar = $"__objLease_{i}";
+            handleVars[i] = $"{leaseVar}.pointer";
+            sb.AppendLine($"{indent}let {leaseVar} = {SwiftFormatting.FormatBorrowHandleLeaseExpression(parameter.Type, SwiftFormatting.EscapeIdentifier(parameter.Name))}");
+            sb.AppendLine($"{indent}defer {{ {leaseVar}.release() }}");
+        }
+        return handleVars;
     }
 
     /// <summary>
@@ -145,8 +198,8 @@ internal static class SwiftMethodEmitter
     public static int OpenParameterClosures(
         StringBuilder sb,
         IReadOnlyList<ExportedParameterManifest> parameters,
-        Dictionary<int, string> wireWriterVars,
-        Dictionary<int, string>? borrowedObjectHandleVars,
+        Dictionary<int, string> wireBufferExprs,
+        Dictionary<int, string> borrowedObjectHandleVars,
         Dictionary<int, string>? boxedCallbackVars,
         List<string> callArgs,
         ref int indentLevel,
@@ -158,10 +211,10 @@ internal static class SwiftMethodEmitter
             var parameter = parameters[i];
             if (parameter.Type.UsesBinaryWire)
             {
-                string writerVar = wireWriterVars[i];
+                string wireBufferExpr = wireBufferExprs[i];
                 string bufferVar = $"__buf_{i}";
                 string prefix = formatClosurePrefix(openClosures, indentLevel);
-                sb.AppendLine($"{prefix}{writerVar}.bytes.withUnsafeBufferPointer {{ {bufferVar} in");
+                sb.AppendLine($"{prefix}{wireBufferExpr}.withUnsafeBufferPointer {{ {bufferVar} in");
                 indentLevel++;
                 openClosures++;
                 callArgs.Add($"{bufferVar}.baseAddress");
@@ -186,9 +239,7 @@ internal static class SwiftMethodEmitter
             }
             else if (parameter.Type.Kind == "Object")
             {
-                callArgs.Add(borrowedObjectHandleVars is not null
-                    ? borrowedObjectHandleVars[i]
-                    : SwiftFormatting.FormatBorrowHandleExpression(parameter.Type, SwiftFormatting.EscapeIdentifier(parameter.Name)));
+                callArgs.Add(borrowedObjectHandleVars[i]);
             }
             else if (parameter.Type.Kind is "Delegate" or "CallbackInterface")
             {
@@ -377,15 +428,26 @@ internal static class SwiftMethodEmitter
         if (setupCanThrow)
         {
             sb.AppendLine("            do {");
+            sb.AppendLine($"{baseIndent}let __borrowScope = _DotSwiftBorrowScope()");
+            sb.AppendLine($"{baseIndent}defer {{ __borrowScope.releaseAll() }}");
         }
 
         if (isInstance)
         {
-            sb.AppendLine($"{baseIndent}let __selfHandle = {SwiftFormatting.FormatSelfBorrowExpression(protocolSelfTypeName)}");
+            sb.AppendLine($"{baseIndent}let __selfHandle = {SwiftFormatting.FormatScopeSelfBorrowExpression("__borrowScope", protocolSelfTypeName)}");
         }
 
-        var borrowedObjects = EmitBorrowObjectParameters(sb, method.Parameters, baseIndent);
-        var wireWriterVars = EmitWireWriters(sb, method.Parameters, baseIndent, wrapThrowingWritesWithFatalError: false, catalog, ref tempId);
+        var borrowedObjects = setupCanThrow
+            ? EmitBorrowObjectParametersIntoScope(sb, method.Parameters, baseIndent, "__borrowScope")
+            : new Dictionary<int, string>();
+        var wireBufferExprs = EmitWireWriters(
+            sb,
+            method.Parameters,
+            baseIndent,
+            wrapThrowingWritesWithFatalError: false,
+            catalog,
+            ref tempId,
+            adoptIntoScopeVar: setupCanThrow ? "__borrowScope" : null);
         var boxedCallbacks = EmitBoxCallbackParameters(sb, manifest, method.Parameters, baseIndent, catalog, ref tempId);
 
         var keepAliveItems = new List<string>();
@@ -426,7 +488,7 @@ internal static class SwiftMethodEmitter
         int openClosures = OpenParameterClosures(
             sb,
             method.Parameters,
-            wireWriterVars,
+            wireBufferExprs,
             borrowedObjects,
             boxedCallbacks,
             callArgs,
@@ -478,18 +540,35 @@ internal static class SwiftMethodEmitter
         string asyncCallbackType = $"{manifest.SymbolPrefix}_async_callback";
         bool hasCancel = method.HasCancellationToken;
         string modifier = GetMethodModifier(isInstance, protocolSelfTypeName);
+        bool needsBorrowScope = isInstance || method.Parameters.Any(p => catalog.TypeWriteCanThrow(p.Type));
 
         SwiftFormatting.EmitDocComment(sb, method.Doc, "    ");
         sb.AppendLine($"    {modifier} {SwiftFormatting.EscapeIdentifier(method.SwiftMethodName)}({swiftParams}) async throws{returnClause} {{");
 
+        if (needsBorrowScope)
+        {
+            sb.AppendLine("        let __borrowScope = _DotSwiftBorrowScope()");
+            sb.AppendLine("        defer { __borrowScope.releaseAll() }");
+        }
+
         if (isInstance)
         {
-            sb.AppendLine($"        let __selfHandle = {SwiftFormatting.FormatSelfBorrowExpression(protocolSelfTypeName)}");
+            sb.AppendLine($"        let __selfHandle = {SwiftFormatting.FormatScopeSelfBorrowExpression("__borrowScope", protocolSelfTypeName)}");
         }
 
         // Borrow top-level Object parameters and encode binary wire parameters before entering continuation
-        var borrowedObjects = EmitBorrowObjectParameters(sb, method.Parameters, "        ");
-        var wireWriterVars = EmitWireWriters(sb, method.Parameters, "        ", wrapThrowingWritesWithFatalError: false, catalog, ref tempId);
+        var borrowedObjects = needsBorrowScope
+            ? EmitBorrowObjectParametersIntoScope(sb, method.Parameters, "        ", "__borrowScope")
+            : new Dictionary<int, string>();
+        var wireBufferExprs = EmitWireWriters(
+            sb,
+            method.Parameters,
+            "        ",
+            wrapThrowingWritesWithFatalError: false,
+            catalog,
+            ref tempId,
+            adoptIntoScopeVar: needsBorrowScope ? "__borrowScope" : null,
+            detachImmutableBytes: true);
 
         string returnPrefix = isVoid ? string.Empty : "return ";
         int baseIndentLevel = 2;
@@ -512,6 +591,10 @@ internal static class SwiftMethodEmitter
         string keepAliveArg = FormatKeepAliveArg(keepAliveItems);
 
         string bodyIndent = new(' ', (baseIndentLevel + 1) * 4);
+        if (needsBorrowScope)
+        {
+            sb.AppendLine($"{bodyIndent}defer {{ __borrowScope.releaseAll() }}");
+        }
         if (isVoid)
         {
             sb.AppendLine($"{bodyIndent}let __box = _DotSwiftAsyncBox<Void>(continuation: continuation{keepAliveArg}) {{ _, _ in () }}");
@@ -542,7 +625,7 @@ internal static class SwiftMethodEmitter
         int openClosures = OpenParameterClosures(
             sb,
             method.Parameters,
-            wireWriterVars,
+            wireBufferExprs,
             borrowedObjects,
             boxedCallbacks,
             callArgs,
@@ -601,16 +684,18 @@ internal static class SwiftMethodEmitter
 
         if (isInstance)
         {
-            sb.AppendLine($"        let __selfHandle = {SwiftFormatting.FormatSelfBorrowExpression(protocolSelfTypeName)}");
+            sb.AppendLine($"        let __selfLease = {SwiftFormatting.FormatSelfBorrowLeaseExpression(protocolSelfTypeName)}");
+            sb.AppendLine("        defer { __selfLease.release() }");
         }
 
-        var wireWriterVars = EmitWireWriters(sb, method.Parameters, "        ", wrapThrowingWritesWithFatalError: noThrow, catalog, ref tempId);
+        var borrowedObjects = EmitBorrowObjectParameterLeases(sb, method.Parameters, "        ");
+        var wireBufferExprs = EmitWireWriters(sb, method.Parameters, "        ", wrapThrowingWritesWithFatalError: noThrow, catalog, ref tempId);
         var boxedCallbacks = EmitBoxCallbackParameters(sb, manifest, method.Parameters, "        ", catalog, ref tempId);
         sb.AppendLine($"        var __err = {bufferType}(data: nil, length: 0)");
 
         int indentLevel = 2;
         var callArgs = new List<string>();
-        if (isInstance) callArgs.Add("__selfHandle");
+        if (isInstance) callArgs.Add("__selfLease.pointer");
 
         string tryWord = noThrow ? string.Empty : "try ";
         string closurePrefixKeyword = isVoid ? tryWord : $"return {tryWord}";
@@ -618,8 +703,8 @@ internal static class SwiftMethodEmitter
         int openClosures = OpenParameterClosures(
             sb,
             method.Parameters,
-            wireWriterVars,
-            borrowedObjectHandleVars: null,
+            wireBufferExprs,
+            borrowedObjectHandleVars: borrowedObjects,
             boxedCallbackVars: boxedCallbacks,
             callArgs,
             ref indentLevel,
@@ -648,17 +733,19 @@ internal static class SwiftMethodEmitter
             : isInstance ? "public func" : "public static func";
 
     /// <summary>
-    /// Emits upfront <c>_borrowHandle()</c> calls for top-level <c>Object</c> parameters before entering
-    /// an async continuation or stream closure so disposed handles fail immediately.
+    /// Emits upfront scoped handle borrows into <paramref name="scopeVar"/> for top-level <c>Object</c> parameters
+    /// before entering an async continuation or stream closure so disposed handles fail immediately.
     /// </summary>
     /// <param name="sb">The destination Swift source builder.</param>
     /// <param name="parameters">The method parameter list.</param>
     /// <param name="indent">Leading whitespace indentation.</param>
+    /// <param name="scopeVar">The local <c>_DotSwiftBorrowScope</c> variable name.</param>
     /// <returns>A map from parameter index to its borrowed handle variable name.</returns>
-    private static Dictionary<int, string> EmitBorrowObjectParameters(
+    private static Dictionary<int, string> EmitBorrowObjectParametersIntoScope(
         StringBuilder sb,
         IReadOnlyList<ExportedParameterManifest> parameters,
-        string indent)
+        string indent,
+        string scopeVar)
     {
         var handleVars = new Dictionary<int, string>();
         for (int i = 0; i < parameters.Count; i++)
@@ -668,7 +755,7 @@ internal static class SwiftMethodEmitter
 
             string handleVar = $"__obj_{i}";
             handleVars[i] = handleVar;
-            sb.AppendLine($"{indent}let {handleVar} = {SwiftFormatting.FormatBorrowHandleExpression(parameter.Type, SwiftFormatting.EscapeIdentifier(parameter.Name))}");
+            sb.AppendLine($"{indent}let {handleVar} = {SwiftFormatting.FormatScopeBorrowExpression(scopeVar, parameter.Type, SwiftFormatting.EscapeIdentifier(parameter.Name))}");
         }
         return handleVars;
     }

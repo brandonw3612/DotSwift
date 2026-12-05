@@ -68,9 +68,14 @@ internal static class SwiftWireCodecEmitter
 
             case "Object":
             {
-                string handleVar = $"__h_{tempId++}";
-                sb.AppendLine($"{indent}let {handleVar} = {SwiftFormatting.FormatBorrowHandleExpression(type, expression)}");
-                sb.AppendLine($"{indent}{writerName}.writeInt64(Int64(Int(bitPattern: {handleVar})))");
+                if (type.IsInterface)
+                {
+                    sb.AppendLine($"{indent}try {writerName}._writeObjectHandle({expression}, typeName: \"{type.Name}\")");
+                }
+                else
+                {
+                    sb.AppendLine($"{indent}try {writerName}._writeObjectHandle({expression})");
+                }
                 break;
             }
 
