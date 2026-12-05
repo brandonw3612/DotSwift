@@ -221,7 +221,7 @@ public static class CHeaderGenerator
 
         if (usesCallback)
         {
-            if (method.HasCancellationToken)
+            if (method.IsStream || method.HasCancellationToken)
             {
                 cParams.Add("void* cancel_handle");
             }

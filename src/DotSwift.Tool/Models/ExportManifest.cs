@@ -94,10 +94,11 @@ public sealed class ExportManifest
     [JsonIgnore]
     public bool HasAnyCancellableAsyncMethods =>
         HasAnyEvents
-        || Methods.Any(m => (m.IsAsync || m.IsStream) && m.HasCancellationToken)
+        || HasAnyStreamMethods
+        || Methods.Any(m => m.IsAsync && m.HasCancellationToken)
         || Objects.Any(o =>
-            o.InstanceMethods.Any(m => (m.IsAsync || m.IsStream) && m.HasCancellationToken)
-            || o.StaticMethods.Any(m => (m.IsAsync || m.IsStream) && m.HasCancellationToken));
+            o.InstanceMethods.Any(m => m.IsAsync && m.HasCancellationToken)
+            || o.StaticMethods.Any(m => m.IsAsync && m.HasCancellationToken));
 
     /// <summary>Gets a value indicating whether any exported signature uses Swift delegates or reverse callback interfaces.</summary>
     [JsonIgnore]

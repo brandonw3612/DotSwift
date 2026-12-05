@@ -227,4 +227,132 @@ public sealed class GeneratorFeatureTests
             }
             """);
     }
+
+    [Fact]
+    public void StreamWithoutCancellationToken_AlwaysBridgesOnTerminationAndWithCancellation()
+    {
+        string source = """
+            using System.Collections.Generic;
+            using System.Threading.Tasks;
+            using DotSwift.Attributes;
+
+            namespace StreamCancelTest;
+
+            [SwiftExport]
+            public static class InfiniteApi
+            {
+                public static async IAsyncEnumerable<int> CountForeverAsync()
+                {
+                    int i = 0;
+                    while (true)
+                    {
+                        await Task.Yield();
+                        yield return i++;
+                    }
+                }
+            }
+            """;
+
+        var (diagnostics, exportsCs, manifestCs, outputCompilation) = GeneratorTestHarness.RunGeneratorWithCompilation(source);
+        GeneratorTestHarness.AssertNoErrors(diagnostics, outputCompilation);
+
+        Assert.Contains("nint __cancelHandle", exportsCs);
+        Assert.Contains("TaskAsyncEnumerableExtensions.WithCancellation(", exportsCs);
+        Assert.Contains("if (__streamCt.IsCancellationRequested) break;", exportsCs);
+
+        var manifest = GeneratorTestHarness.ParseManifest(manifestCs);
+        Assert.True(manifest.HasAnyCancellableAsyncMethods);
+
+        string header = CHeaderGenerator.GenerateHeader("CInfiniteMod", manifest);
+        Assert.Contains(manifest.CancelCreateEntryPoint, header);
+        Assert.Contains(manifest.CancelTriggerEntryPoint, header);
+        Assert.Contains("void* cancel_handle, void* context", header);
+
+        var swiftFiles = SwiftCodeGenerator.GenerateSwiftFiles("CInfiniteMod", manifest);
+        string apiSwift = swiftFiles["Exports/InfiniteApi.swift"];
+        Assert.Contains("_DotSwiftCancellationHandle(", apiSwift);
+        Assert.Contains("continuation.onTermination", apiSwift);
+        Assert.Contains("__cancel.cancel()", apiSwift);
+
+        var method = Assert.Single(manifest.Methods);
+        string pfx = manifest.SymbolPrefix;
+        string cShim = $$"""
+            #include <stdint.h>
+            #include <stdlib.h>
+            #include <string.h>
+            #include <stdatomic.h>
+            #include "CInfiniteMod.h"
+
+            typedef struct {
+                void* ctx;
+                {{pfx}}_async_callback cb;
+                _Atomic int finished;
+            } CancelState;
+
+            static _Atomic int g_cancelled = 0;
+
+            void {{manifest.FreeStringEntryPoint}}(char* ptr) { free(ptr); }
+            void {{manifest.FreeBufferEntryPoint}}({{pfx}}_buffer buffer) { if (buffer.data) free(buffer.data); }
+            void* {{manifest.CancelCreateEntryPoint}}(void) { return calloc(1, sizeof(CancelState)); }
+            void {{manifest.CancelTriggerEntryPoint}}(void* handle) {
+                if (!handle) return;
+                CancelState* s = (CancelState*)handle;
+                atomic_store(&g_cancelled, 1);
+                if (s->cb && atomic_exchange(&s->finished, 1) == 0) {
+                    {{pfx}}_buffer empty = { NULL, 0 };
+                    s->cb(s->ctx, 1, empty);
+                }
+            }
+            void {{manifest.CancelReleaseEntryPoint}}(void* handle) { free(handle); }
+
+            static {{pfx}}_buffer make_int32_buf(int32_t v) {
+                uint8_t* data = (uint8_t*)malloc(4);
+                memcpy(data, &v, 4);
+                {{pfx}}_buffer b = { data, 4 };
+                return b;
+            }
+
+            void {{method.EntryPoint}}(void* cancel_handle, void* context, {{pfx}}_async_callback callback) {
+                CancelState* s = (CancelState*)cancel_handle;
+                s->ctx = context;
+                s->cb = callback;
+                callback(context, 0, make_int32_buf(1));
+                callback(context, 0, make_int32_buf(2));
+                // Leave stream open to verify early break invokes cancel_trigger
+            }
+
+            int32_t test_was_cancelled(void) { return atomic_load(&g_cancelled); }
+            """;
+
+        string mainSwift = """
+            import Foundation
+
+            @_silgen_name("test_was_cancelled")
+            func testWasCancelled() -> Int32
+
+            let semaphore = DispatchSemaphore(value: 0)
+            Task.detached {
+                do {
+                    var seen: [Int32] = []
+                    for try await v in InfiniteApi.countForever() {
+                        seen.append(v)
+                        break
+                    }
+                    precondition(seen == [1], "Expected [1], got \(seen)")
+                    precondition(testWasCancelled() == 1, "Expected early break to trigger cancel_handle even without C# CancellationToken parameter")
+                } catch {
+                    fatalError("Unexpected error: \(error)")
+                }
+                semaphore.signal()
+            }
+            semaphore.wait()
+            """;
+
+        GeneratorTestHarness.AssertSwiftRuntimeExecution(
+            "CInfiniteMod",
+            manifest,
+            swiftFiles,
+            cShim,
+            mainSwift);
+    }
 }

@@ -68,10 +68,11 @@ internal sealed record ExportedModule
     /// <summary>Gets a value indicating whether any async, streaming, or event export uses cooperative cancellation.</summary>
     public bool HasAnyCancellableAsyncMethods =>
         HasAnyEvents
-        || Methods.Any(m => (m.IsAsync || m.IsStream) && m.HasCancellationToken)
+        || HasAnyStreamMethods
+        || Methods.Any(m => m.IsAsync && m.HasCancellationToken)
         || Objects.Any(o =>
-            o.InstanceMethods.Any(m => (m.IsAsync || m.IsStream) && m.HasCancellationToken)
-            || o.StaticMethods.Any(m => (m.IsAsync || m.IsStream) && m.HasCancellationToken));
+            o.InstanceMethods.Any(m => m.IsAsync && m.HasCancellationToken)
+            || o.StaticMethods.Any(m => m.IsAsync && m.HasCancellationToken));
 
     /// <summary>Gets a value indicating whether any exported signature uses a Swift delegate or reverse callback interface.</summary>
     public bool HasAnyCallbacks =>

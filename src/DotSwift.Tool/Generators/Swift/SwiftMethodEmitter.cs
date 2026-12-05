@@ -416,7 +416,6 @@ internal static class SwiftMethodEmitter
         string swiftParams = string.Join(", ", method.Parameters.Select(p => SwiftFormatting.FormatParameter(p, includeDefaults)));
         string elementSwiftType = SwiftFormatting.ToSwiftType(method.ReturnType);
         string asyncCallbackType = $"{manifest.SymbolPrefix}_async_callback";
-        bool hasCancel = method.HasCancellationToken;
         string modifier = GetMethodModifier(isInstance, protocolSelfTypeName);
         bool setupCanThrow = isInstance || method.Parameters.Any(p => catalog.TypeWriteCanThrow(p.Type));
         int baseIndentLevel = setupCanThrow ? 4 : 3;
@@ -452,11 +451,8 @@ internal static class SwiftMethodEmitter
 
         var keepAliveItems = new List<string>();
         if (isInstance) keepAliveItems.Add("self");
-        if (hasCancel)
-        {
-            EmitCancellationHandleInit(sb, manifest, baseIndent);
-            keepAliveItems.Add("__cancel");
-        }
+        EmitCancellationHandleInit(sb, manifest, baseIndent);
+        keepAliveItems.Add("__cancel");
         AppendBorrowedObjectKeepAlives(keepAliveItems, method.Parameters, borrowedObjects);
 
         string keepAliveArg = FormatKeepAliveArg(keepAliveItems);
@@ -465,13 +461,10 @@ internal static class SwiftMethodEmitter
         SwiftWireCodecEmitter.EmitReadValue(sb, method.ReturnType, "__decoded", "__reader", baseIndent + "    ", ref tempId);
         sb.AppendLine($"{baseIndent}    return __decoded");
         sb.AppendLine($"{baseIndent}}}");
-        if (hasCancel)
-        {
-            sb.AppendLine($"{baseIndent}continuation.onTermination = {{ [weak __box] _ in");
-            sb.AppendLine($"{baseIndent}    __box?.markTerminated()");
-            sb.AppendLine($"{baseIndent}    __cancel.cancel()");
-            sb.AppendLine($"{baseIndent}}}");
-        }
+        sb.AppendLine($"{baseIndent}continuation.onTermination = {{ [weak __box] _ in");
+        sb.AppendLine($"{baseIndent}    __box?.markTerminated()");
+        sb.AppendLine($"{baseIndent}    __cancel.cancel()");
+        sb.AppendLine($"{baseIndent}}}");
         sb.AppendLine($"{baseIndent}let __ctx = Unmanaged.passRetained(__box).toOpaque()");
         sb.AppendLine($"{baseIndent}let __cb: {asyncCallbackType} = {{ rawCtx, status, buf in");
         sb.AppendLine($"{baseIndent}    defer {{ {manifest.FreeBufferEntryPoint}(buf) }}");
@@ -499,7 +492,7 @@ internal static class SwiftMethodEmitter
             ref indentLevel,
             (_, level) => new string(' ', level * 4));
 
-        if (hasCancel) callArgs.Add("__cancel.pointer");
+        callArgs.Add("__cancel.pointer");
         callArgs.Add("__ctx");
         callArgs.Add("__cb");
 

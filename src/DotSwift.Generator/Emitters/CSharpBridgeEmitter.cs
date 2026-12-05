@@ -574,16 +574,20 @@ internal static class CSharpBridgeEmitter
             ref tempId);
 
         sb.AppendLine();
-        var (managedParams, forwardArgs) = BuildManagedRunnerSignature(method, instanceOwnerType);
+        var (managedParams, forwardArgs) = BuildManagedRunnerSignature(method, instanceOwnerType, includeStreamCancellationToken: true);
         sb.AppendLine($"    private static async global::System.Threading.Tasks.Task __RunStream_{exportIndex}({string.Join(", ", managedParams)})");
         sb.AppendLine("    {");
         sb.AppendLine("        try");
         sb.AppendLine("        {");
         string targetPrefix = instanceOwnerType is not null ? "__selfObj" : method.ContainingTypeFullName;
         string invocation = $"{targetPrefix}.{method.CSharpMethodName}({string.Join(", ", forwardArgs)})";
-        sb.AppendLine($"            await foreach (var __item in {invocation}.ConfigureAwait(false))");
+        sb.AppendLine("            if (!__streamCt.IsCancellationRequested)");
         sb.AppendLine("            {");
-        sb.AppendLine($"                __SendStreamItem_{exportIndex}(__callbackPtr, __context, __item);");
+        sb.AppendLine($"                await foreach (var __item in global::System.Threading.Tasks.TaskAsyncEnumerableExtensions.WithCancellation({invocation}, __streamCt).ConfigureAwait(false))");
+        sb.AppendLine("                {");
+        sb.AppendLine("                    if (__streamCt.IsCancellationRequested) break;");
+        sb.AppendLine($"                    __SendStreamItem_{exportIndex}(__callbackPtr, __context, __item);");
+        sb.AppendLine("                }");
         sb.AppendLine("            }");
         sb.AppendLine("            __InvokeAsyncCallback(__callbackPtr, __context, 1, default);");
         sb.AppendLine("        }");
@@ -694,7 +698,7 @@ internal static class CSharpBridgeEmitter
         ref int tempId)
     {
         var abiParams = BuildAbiParameters(method.Parameters, hasSelf: instanceOwnerType is not null);
-        if (method.HasCancellationToken)
+        if (method.IsStream || method.HasCancellationToken)
         {
             abiParams.Add("nint __cancelHandle");
         }
@@ -723,9 +727,15 @@ internal static class CSharpBridgeEmitter
             callbackProxyNamesByFullName,
             ref tempId);
 
+        if (method.IsStream)
+        {
+            sb.AppendLine("            var __streamCt = global::DotSwift.Runtime.DotSwiftCancellation.GetToken(__cancelHandle);");
+        }
+
         var runnerArgs = new List<string>();
         if (instanceOwnerType is not null) runnerArgs.Add("__selfObj");
         runnerArgs.AddRange(callArgs);
+        if (method.IsStream) runnerArgs.Add("__streamCt");
         runnerArgs.Add("__context");
         runnerArgs.Add("__callbackPtr");
 
@@ -747,7 +757,8 @@ internal static class CSharpBridgeEmitter
     /// <returns>A tuple containing the managed runner parameter declarations and call-site argument expressions.</returns>
     private static (List<string> ManagedParams, List<string> ForwardArgs) BuildManagedRunnerSignature(
         ExportedMethod method,
-        string? instanceOwnerType)
+        string? instanceOwnerType,
+        bool includeStreamCancellationToken = false)
     {
         var managedParams = new List<string>();
         var forwardArgs = new List<string>();
@@ -762,6 +773,11 @@ internal static class CSharpBridgeEmitter
             string parameterVar = $"__p_{i}";
             managedParams.Add($"{CSharpTypeFormatter.FormatManagedType(parameter.Type)} {parameterVar}");
             forwardArgs.Add(parameter.IsInParameter ? $"in {parameterVar}" : parameterVar);
+        }
+
+        if (includeStreamCancellationToken)
+        {
+            managedParams.Add("global::System.Threading.CancellationToken __streamCt");
         }
 
         managedParams.Add("nint __context");
