@@ -174,4 +174,57 @@ public sealed class GeneratorFeatureTests
         string sessionSwift = swiftFiles["Objects/Session.swift"];
         Assert.Contains("continuation.finish(throwing: error)", sessionSwift);
     }
+
+    [Fact]
+    public void ManifestEmitter_EscapesBlockCommentCloseAndMarkerCollisionsInDocsAndDefaults()
+    {
+        string source = """
+            using DotSwift.Attributes;
+
+            namespace CommentSafety
+            {
+                /// <summary>Matches glob patterns like src/*/foo and mentions DOTSWIFT_MANIFEST_END safely.</summary>
+                [SwiftExport]
+                public static class GlobApi
+                {
+                    /// <summary>Checks paths matching src/*/bar/*.cs (not a C# comment end */).</summary>
+                    public static string Match(string pattern = "src/*/foo") => pattern;
+                }
+            }
+            """;
+
+        var (diagnostics, _, manifestCs, outputCompilation) = GeneratorTestHarness.RunGeneratorWithCompilation(source);
+        GeneratorTestHarness.AssertNoErrors(diagnostics, outputCompilation);
+
+        // Ensure no raw "*/" appears inside the manifest JSON payload before the closing marker.
+        int beginIdx = manifestCs.IndexOf("DOTSWIFT_MANIFEST_BEGIN", StringComparison.Ordinal);
+        int endIdx = manifestCs.LastIndexOf("DOTSWIFT_MANIFEST_END", StringComparison.Ordinal);
+        string payload = manifestCs.Substring(beginIdx, endIdx - beginIdx);
+        Assert.DoesNotContain("*/", payload);
+        Assert.Contains("*\\/", payload);
+
+        var manifest = GeneratorTestHarness.ParseManifest(manifestCs);
+        var method = Assert.Single(manifest.Methods);
+        Assert.Equal("Checks paths matching src/*/bar/*.cs (not a C# comment end */).", method.Doc);
+        Assert.Equal("\"src/*/foo\"", method.Parameters.Single().DefaultValue);
+
+        var swiftFiles = SwiftCodeGenerator.GenerateSwiftFiles("CGlobMod", manifest);
+        string swift = swiftFiles["Exports/GlobApi.swift"];
+        Assert.Contains("/// Checks paths matching src/*/bar/*.cs (not a C# comment end */).", swift);
+        Assert.Contains("pattern: String = \"src/*/foo\"", swift);
+
+        GeneratorTestHarness.AssertSwiftTypeCheck(
+            "CGlobMod",
+            manifest,
+            swiftFiles,
+            "GlobConsumer.swift",
+            """
+            import Foundation
+
+            func checkGlob() throws {
+                _ = try GlobApi.match()
+                _ = try GlobApi.match(pattern: "a/*/b")
+            }
+            """);
+    }
 }

@@ -514,6 +514,7 @@ internal static class ManifestEmitter
             {
                 case '"': sb.Append("\\\""); break;
                 case '\\': sb.Append("\\\\"); break;
+                case '/': sb.Append("\\/"); break;
                 case '\b': sb.Append("\\b"); break;
                 case '\f': sb.Append("\\f"); break;
                 case '\n': sb.Append("\\n"); break;

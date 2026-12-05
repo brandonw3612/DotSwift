@@ -151,7 +151,7 @@ public sealed class ExportManifest
     public static ExportManifest Parse(string content, string? sourceDescription = null)
     {
         int startIndex = content.IndexOf(BeginMarker, StringComparison.Ordinal);
-        int endIndex = content.IndexOf(EndMarker, StringComparison.Ordinal);
+        int endIndex = content.LastIndexOf(EndMarker, StringComparison.Ordinal);
 
         string json = startIndex >= 0 && endIndex > startIndex
             ? content.Substring(startIndex + BeginMarker.Length, endIndex - (startIndex + BeginMarker.Length)).Trim()
