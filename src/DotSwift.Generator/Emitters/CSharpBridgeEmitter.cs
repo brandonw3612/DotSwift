@@ -64,6 +64,7 @@ internal static class CSharpBridgeEmitter
         EmitRuntimeHelpers(sb, module);
 
         int exportIndex = 0;
+        int eventIndex = 0;
 
         // Top-level static exports
         foreach (var method in module.Methods)
@@ -72,10 +73,16 @@ internal static class CSharpBridgeEmitter
             EmitMethodOrAsync(sb, method, exportIndex++, instanceOwnerType: null, codecIdsByFullName, callbackProxyNamesByFullName, ref tempId);
         }
 
-        // Stateful object exports (release, dispose, runtime dispatch, ctors, properties, instance & static methods)
+        foreach (var exportedEvent in module.Events)
+        {
+            sb.AppendLine();
+            EmitEvent(sb, exportedEvent, eventIndex++, instanceOwnerType: null, codecIdsByFullName, ref tempId);
+        }
+
+        // Stateful object exports (release, dispose, runtime dispatch, ctors, properties, instance & static methods and events)
         for (int objectIndex = 0; objectIndex < module.Objects.Length; objectIndex++)
         {
-            EmitObjectExports(sb, module.Objects[objectIndex], objectIndex, ref exportIndex, codecIdsByFullName, callbackProxyNamesByFullName, ref tempId);
+            EmitObjectExports(sb, module.Objects[objectIndex], objectIndex, ref exportIndex, ref eventIndex, codecIdsByFullName, callbackProxyNamesByFullName, ref tempId);
         }
 
         sb.AppendLine("}");
@@ -147,7 +154,7 @@ internal static class CSharpBridgeEmitter
             sb.AppendLine("    public static void __CancelRelease(nint handle) => global::DotSwift.Runtime.DotSwiftCancellation.Release(handle);");
         }
 
-        if (module.HasAnyAsyncMethods || module.HasAnyStreamMethods)
+        if (module.HasAnyAsyncMethods || module.HasAnyStreamMethods || module.HasAnyEvents)
         {
             sb.AppendLine();
             sb.AppendLine("    private static unsafe void __InvokeAsyncCallback(nint callbackPtr, nint context, byte status, global::DotSwift.Wire.DotSwiftBuffer payload)");
@@ -166,7 +173,7 @@ internal static class CSharpBridgeEmitter
             sb.AppendLine("    }");
         }
 
-        if (module.HasAnyStreamMethods)
+        if (module.HasAnyStreamMethods || module.HasAnyEvents)
         {
             sb.AppendLine();
             sb.AppendLine("    private static void __ReportStreamError(nint callbackPtr, nint context, global::System.Exception ex)");
@@ -177,6 +184,35 @@ internal static class CSharpBridgeEmitter
             sb.AppendLine("            return;");
             sb.AppendLine("        }");
             sb.AppendLine("        __InvokeAsyncCallback(callbackPtr, context, 2, __EncodeException(ex));");
+            sb.AppendLine("    }");
+        }
+
+        if (module.HasAnyEvents)
+        {
+            sb.AppendLine();
+            sb.AppendLine("    private static global::System.Threading.Channels.Channel<T> __CreateEventChannel<T>(sbyte bufferingPolicy, int bufferingCapacity)");
+            sb.AppendLine("    {");
+            sb.AppendLine("        if (bufferingPolicy == 1 || bufferingPolicy == 2)");
+            sb.AppendLine("        {");
+            sb.AppendLine("            int capacity = bufferingCapacity < 1 ? 1 : bufferingCapacity;");
+            sb.AppendLine("            var fullMode = bufferingPolicy == 1");
+            sb.AppendLine("                ? global::System.Threading.Channels.BoundedChannelFullMode.DropWrite");
+            sb.AppendLine("                : global::System.Threading.Channels.BoundedChannelFullMode.DropOldest;");
+            sb.AppendLine("            return global::System.Threading.Channels.Channel.CreateBounded<T>(");
+            sb.AppendLine("                new global::System.Threading.Channels.BoundedChannelOptions(capacity)");
+            sb.AppendLine("                {");
+            sb.AppendLine("                    SingleReader = true,");
+            sb.AppendLine("                    SingleWriter = false,");
+            sb.AppendLine("                    FullMode = fullMode");
+            sb.AppendLine("                });");
+            sb.AppendLine("        }");
+            sb.AppendLine();
+            sb.AppendLine("        return global::System.Threading.Channels.Channel.CreateUnbounded<T>(");
+            sb.AppendLine("            new global::System.Threading.Channels.UnboundedChannelOptions");
+            sb.AppendLine("            {");
+            sb.AppendLine("                SingleReader = true,");
+            sb.AppendLine("                SingleWriter = false");
+            sb.AppendLine("            });");
             sb.AppendLine("    }");
         }
     }
@@ -196,6 +232,7 @@ internal static class CSharpBridgeEmitter
         ExportedObject exportedObject,
         int objectIndex,
         ref int exportIndex,
+        ref int eventIndex,
         Dictionary<string, string> codecIdsByFullName,
         Dictionary<string, string> callbackProxyNamesByFullName,
         ref int tempId)
@@ -273,6 +310,215 @@ internal static class CSharpBridgeEmitter
             sb.AppendLine();
             EmitMethodOrAsync(sb, method, exportIndex++, instanceOwnerType: null, codecIdsByFullName, callbackProxyNamesByFullName, ref tempId);
         }
+
+        foreach (var exportedEvent in exportedObject.InstanceEvents)
+        {
+            sb.AppendLine();
+            EmitEvent(sb, exportedEvent, eventIndex++, instanceOwnerType: exportedObject.CSharpFullName, codecIdsByFullName, ref tempId);
+        }
+
+        foreach (var exportedEvent in exportedObject.StaticEvents)
+        {
+            sb.AppendLine();
+            EmitEvent(sb, exportedEvent, eventIndex++, instanceOwnerType: null, codecIdsByFullName, ref tempId);
+        }
+    }
+
+    private static void EmitEvent(
+        StringBuilder sb,
+        ExportedEvent exportedEvent,
+        int eventIndex,
+        string? instanceOwnerType,
+        Dictionary<string, string> codecIdsByFullName,
+        ref int tempId)
+    {
+        string channelElementType = exportedEvent.PayloadParameters.Length switch
+        {
+            0 => "byte",
+            1 => CSharpTypeFormatter.FormatExactCSharpType(exportedEvent.PayloadParameters[0].Type),
+            _ => $"({string.Join(", ", exportedEvent.PayloadParameters.Select(p => CSharpTypeFormatter.FormatExactCSharpType(p.Type)))})"
+        };
+
+        var abiParams = new List<string>();
+        if (instanceOwnerType is not null)
+        {
+            abiParams.Add("nint __self");
+        }
+        abiParams.Add("sbyte __bufferingPolicy");
+        abiParams.Add("int __bufferingCapacity");
+        abiParams.Add("nint __cancelHandle");
+        abiParams.Add("nint __context");
+        abiParams.Add("nint __callbackPtr");
+
+        string targetPrefix = instanceOwnerType is not null ? "__selfObj" : exportedEvent.ContainingTypeFullName;
+        string handlerLambda = BuildEventHandlerLambda(exportedEvent);
+
+        sb.AppendLine($"    [UnmanagedCallersOnly(EntryPoint = \"{exportedEvent.EntryPoint}\")]");
+        sb.AppendLine($"    public static void __Event_{eventIndex}({string.Join(", ", abiParams)})");
+        sb.AppendLine("    {");
+        sb.AppendLine("        try");
+        sb.AppendLine("        {");
+        if (instanceOwnerType is not null)
+        {
+            sb.AppendLine($"            var __selfObj = ({instanceOwnerType})global::DotSwift.Runtime.DotSwiftObjectHandle.GetTarget(__self, \"{instanceOwnerType}\");");
+        }
+        sb.AppendLine("            var __ct = global::DotSwift.Runtime.DotSwiftCancellation.GetToken(__cancelHandle);");
+        sb.AppendLine($"            var __channel = __CreateEventChannel<{channelElementType}>(__bufferingPolicy, __bufferingCapacity);");
+        sb.AppendLine($"            {exportedEvent.DelegateTypeFullName} __handler = {handlerLambda};");
+        sb.AppendLine($"            {targetPrefix}.{exportedEvent.CSharpEventName} += __handler;");
+
+        var runnerArgs = new List<string>();
+        if (instanceOwnerType is not null) runnerArgs.Add("__selfObj");
+        runnerArgs.Add("__handler");
+        runnerArgs.Add("__channel");
+        runnerArgs.Add("__ct");
+        runnerArgs.Add("__context");
+        runnerArgs.Add("__callbackPtr");
+
+        sb.AppendLine($"            _ = __RunEvent_{eventIndex}({string.Join(", ", runnerArgs)});");
+        sb.AppendLine("        }");
+        sb.AppendLine("        catch (global::System.Exception __ex)");
+        sb.AppendLine("        {");
+        sb.AppendLine("            __ReportStreamError(__callbackPtr, __context, __ex);");
+        sb.AppendLine("        }");
+        sb.AppendLine("    }");
+        sb.AppendLine();
+
+        var runnerParams = new List<string>();
+        if (instanceOwnerType is not null)
+        {
+            runnerParams.Add($"{instanceOwnerType} __selfObj");
+        }
+        runnerParams.Add($"{exportedEvent.DelegateTypeFullName} __handler");
+        runnerParams.Add($"global::System.Threading.Channels.Channel<{channelElementType}> __channel");
+        runnerParams.Add("global::System.Threading.CancellationToken __ct");
+        runnerParams.Add("nint __context");
+        runnerParams.Add("nint __callbackPtr");
+
+        sb.AppendLine($"    private static async global::System.Threading.Tasks.Task __RunEvent_{eventIndex}({string.Join(", ", runnerParams)})");
+        sb.AppendLine("    {");
+        sb.AppendLine("        global::System.Exception? __error = null;");
+        sb.AppendLine("        try");
+        sb.AppendLine("        {");
+        sb.AppendLine("            await foreach (var __item in __channel.Reader.ReadAllAsync(__ct).ConfigureAwait(false))");
+        sb.AppendLine("            {");
+        if (exportedEvent.PayloadParameters.Length == 0)
+        {
+            sb.AppendLine("                __InvokeAsyncCallback(__callbackPtr, __context, 0, default);");
+        }
+        else
+        {
+            sb.AppendLine($"                __SendEventItem_{eventIndex}(__callbackPtr, __context, __item);");
+        }
+        sb.AppendLine("            }");
+        sb.AppendLine("        }");
+        sb.AppendLine("        catch (global::System.OperationCanceledException)");
+        sb.AppendLine("        {");
+        sb.AppendLine("        }");
+        sb.AppendLine("        catch (global::System.Exception __ex)");
+        sb.AppendLine("        {");
+        sb.AppendLine("            __error = __ex;");
+        sb.AppendLine("        }");
+        sb.AppendLine("        finally");
+        sb.AppendLine("        {");
+        sb.AppendLine("            try");
+        sb.AppendLine("            {");
+        sb.AppendLine($"                {targetPrefix}.{exportedEvent.CSharpEventName} -= __handler;");
+        sb.AppendLine("            }");
+        sb.AppendLine("            catch");
+        sb.AppendLine("            {");
+        sb.AppendLine("            }");
+        sb.AppendLine("            __channel.Writer.TryComplete();");
+        sb.AppendLine("        }");
+        sb.AppendLine();
+        sb.AppendLine("        if (__error is not null)");
+        sb.AppendLine("        {");
+        sb.AppendLine("            __ReportStreamError(__callbackPtr, __context, __error);");
+        sb.AppendLine("        }");
+        sb.AppendLine("        else");
+        sb.AppendLine("        {");
+        sb.AppendLine("            __InvokeAsyncCallback(__callbackPtr, __context, 1, default);");
+        sb.AppendLine("        }");
+        sb.AppendLine("    }");
+
+        if (exportedEvent.PayloadParameters.Length == 1)
+        {
+            sb.AppendLine();
+            EmitWireBufferSender(
+                sb,
+                methodName: $"__SendEventItem_{eventIndex}",
+                valueParamName: "__item",
+                exportedEvent.PayloadParameters[0].Type,
+                codecIdsByFullName,
+                ref tempId);
+        }
+        else if (exportedEvent.PayloadParameters.Length >= 2)
+        {
+            sb.AppendLine();
+            sb.AppendLine($"    private static void __SendEventItem_{eventIndex}(nint __callbackPtr, nint __context, {channelElementType} __item)");
+            sb.AppendLine("    {");
+            sb.AppendLine("        var __writer = new global::DotSwift.Wire.DotSwiftWireWriter();");
+            sb.AppendLine("        try");
+            sb.AppendLine("        {");
+            for (int i = 0; i < exportedEvent.PayloadParameters.Length; i++)
+            {
+                CSharpWireCodecEmitter.EmitWriteValue(
+                    sb,
+                    exportedEvent.PayloadParameters[i].Type,
+                    $"__item.Item{i + 1}",
+                    "__writer",
+                    "            ",
+                    codecIdsByFullName,
+                    ref tempId);
+            }
+            sb.AppendLine("            __InvokeAsyncCallback(__callbackPtr, __context, 0, __writer.DetachBuffer());");
+            sb.AppendLine("        }");
+            sb.AppendLine("        catch");
+            sb.AppendLine("        {");
+            sb.AppendLine("            __writer.Dispose();");
+            sb.AppendLine("            throw;");
+            sb.AppendLine("        }");
+            sb.AppendLine("    }");
+        }
+    }
+
+    private static string BuildEventHandlerLambda(ExportedEvent exportedEvent)
+    {
+        bool needsExplicitTypes = exportedEvent.PayloadParameters.Any(p => p.IsInParameter);
+        var lambdaParams = new List<string>();
+        if (exportedEvent.HasSenderParameter)
+        {
+            lambdaParams.Add(needsExplicitTypes ? "object? _" : "_");
+        }
+        if (exportedEvent.HasIgnoredEventArgsParameter)
+        {
+            lambdaParams.Add(needsExplicitTypes ? "global::System.EventArgs __ignored" : "_");
+        }
+        else
+        {
+            for (int i = 0; i < exportedEvent.PayloadParameters.Length; i++)
+            {
+                var p = exportedEvent.PayloadParameters[i];
+                if (needsExplicitTypes)
+                {
+                    string modifier = p.IsInParameter ? "in " : string.Empty;
+                    lambdaParams.Add($"{modifier}{CSharpTypeFormatter.FormatExactCSharpType(p.Type)} __e{i}");
+                }
+                else
+                {
+                    lambdaParams.Add($"__e{i}");
+                }
+            }
+        }
+
+        string writeArg = exportedEvent.PayloadParameters.Length switch
+        {
+            0 => "0",
+            1 => "__e0",
+            _ => $"({string.Join(", ", Enumerable.Range(0, exportedEvent.PayloadParameters.Length).Select(i => $"__e{i}"))})"
+        };
+
+        return $"({string.Join(", ", lambdaParams)}) => __channel.Writer.TryWrite({writeArg})";
     }
 
     /// <summary>

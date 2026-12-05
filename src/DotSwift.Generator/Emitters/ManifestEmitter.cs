@@ -44,6 +44,9 @@ internal static class ManifestEmitter
 
         sb.AppendLine("  \"methods\": [");
         EmitMethods(sb, module.Methods, "    ");
+        sb.AppendLine("  ],");
+        sb.AppendLine("  \"events\": [");
+        EmitEvents(sb, module.Events, "    ");
         sb.AppendLine("  ]");
         sb.AppendLine("}");
         sb.AppendLine($"{EndMarker} */");
@@ -278,6 +281,14 @@ internal static class ManifestEmitter
 
             sb.AppendLine("      \"staticMethods\": [");
             EmitMethods(sb, exportedObject.StaticMethods, "        ");
+            sb.AppendLine("      ],");
+
+            sb.AppendLine("      \"instanceEvents\": [");
+            EmitEvents(sb, exportedObject.InstanceEvents, "        ");
+            sb.AppendLine("      ],");
+
+            sb.AppendLine("      \"staticEvents\": [");
+            EmitEvents(sb, exportedObject.StaticEvents, "        ");
             sb.AppendLine("      ]");
 
             sb.Append("    }");
@@ -406,6 +417,42 @@ internal static class ManifestEmitter
             sb.AppendLine("]");
             sb.Append($"{indent}}}");
             sb.AppendLine(i + 1 < methods.Length ? "," : string.Empty);
+        }
+    }
+
+    /// <summary>
+    /// Emits a JSON array of exported event objects at the specified indentation level.
+    /// </summary>
+    private static void EmitEvents(StringBuilder sb, EquatableArray<ExportedEvent> events, string indent)
+    {
+        for (int i = 0; i < events.Length; i++)
+        {
+            var evt = events[i];
+            sb.AppendLine($"{indent}{{");
+            sb.AppendLine($"{indent}  \"typeName\": {QuoteJson(evt.ContainingTypeSwiftName)},");
+            sb.AppendLine($"{indent}  \"csharpEventName\": {QuoteJson(evt.CSharpEventName)},");
+            sb.AppendLine($"{indent}  \"swiftEventName\": {QuoteJson(evt.SwiftEventName)},");
+            sb.AppendLine($"{indent}  \"entryPoint\": {QuoteJson(evt.EntryPoint)},");
+            if (!string.IsNullOrEmpty(evt.DocComment))
+            {
+                sb.AppendLine($"{indent}  \"doc\": {QuoteJson(evt.DocComment!)},");
+            }
+            sb.Append($"{indent}  \"payload\": [");
+            for (int j = 0; j < evt.PayloadParameters.Length; j++)
+            {
+                var p = evt.PayloadParameters[j];
+                if (j > 0) sb.Append(", ");
+                sb.Append('{');
+                if (!string.IsNullOrEmpty(p.SwiftLabel))
+                {
+                    sb.Append($"\"label\": {QuoteJson(p.SwiftLabel!)}, ");
+                }
+                sb.Append($"\"type\": {FormatTypeRef(p.Type)}");
+                sb.Append('}');
+            }
+            sb.AppendLine("]");
+            sb.Append($"{indent}}}");
+            sb.AppendLine(i + 1 < events.Length ? "," : string.Empty);
         }
     }
 

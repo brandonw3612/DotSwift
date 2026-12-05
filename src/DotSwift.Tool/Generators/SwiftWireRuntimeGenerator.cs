@@ -523,7 +523,9 @@ public static class SwiftWireRuntimeGenerator
             }
         }
 
-        internal final class _DotSwiftStreamBox<T: Sendable>: @unchecked Sendable {
+        internal final class _DotSwiftStreamBox<T>: @unchecked Sendable {
+            private let lock = NSLock()
+            private var isTerminated = false
             private let continuation: AsyncThrowingStream<T, Error>.Continuation
             private let keepAlive: [AnyObject]
             private let decode: (UnsafePointer<UInt8>?, Int32) -> T
@@ -538,12 +540,27 @@ public static class SwiftWireRuntimeGenerator
                 self.decode = decode
             }
 
+            internal func markTerminated() {
+                lock.lock()
+                isTerminated = true
+                lock.unlock()
+            }
+
             internal func onItem(data: UnsafePointer<UInt8>?, length: Int32) {
+                lock.lock()
+                let terminated = isTerminated
+                lock.unlock()
+                if terminated { return }
                 let value = decode(data, length)
                 continuation.yield(value)
             }
 
             internal func onFinish(status: UInt8, data: UnsafePointer<UInt8>?, length: Int32) {
+                lock.lock()
+                let terminated = isTerminated
+                isTerminated = true
+                lock.unlock()
+                if terminated { return }
                 switch status {
                 case 1:
                     continuation.finish()
@@ -553,6 +570,23 @@ public static class SwiftWireRuntimeGenerator
                     let error = DotSwiftError._dotSwiftDecode(data: data, length: length)
                     continuation.finish(throwing: error)
                 }
+            }
+        }
+
+        internal func _dotSwiftEncodeBufferingPolicy<T>(
+            _ policy: AsyncThrowingStream<T, Error>.Continuation.BufferingPolicy
+        ) -> (Int8, Int32) {
+            switch policy {
+            case .unbounded:
+                return (0, 0)
+            case .bufferingOldest(let count):
+                let clamped = max(0, min(count, Int(Int32.max)))
+                return (1, Int32(clamped))
+            case .bufferingNewest(let count):
+                let clamped = max(0, min(count, Int(Int32.max)))
+                return (2, Int32(clamped))
+            @unknown default:
+                return (0, 0)
             }
         }
         """;

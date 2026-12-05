@@ -53,4 +53,13 @@ internal static class WellKnownTypes
 
     /// <summary>Fully qualified open generic name of <c>System.ReadOnlyMemory&lt;T&gt;</c>.</summary>
     public const string ReadOnlyMemory = "System.ReadOnlyMemory<T>";
+
+    /// <summary>Fully qualified name of <see cref="System.EventHandler"/>.</summary>
+    public const string EventHandler = "System.EventHandler";
+
+    /// <summary>Fully qualified open generic name of <see cref="System.EventHandler{TEventArgs}"/>.</summary>
+    public const string GenericEventHandler = "System.EventHandler<TEventArgs>";
+
+    /// <summary>Fully qualified name of <see cref="System.EventArgs"/>.</summary>
+    public const string EventArgs = "System.EventArgs";
 }

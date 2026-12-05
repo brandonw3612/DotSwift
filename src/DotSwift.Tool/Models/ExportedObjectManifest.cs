@@ -78,4 +78,12 @@ public sealed class ExportedObjectManifest
     /// <summary>Gets or sets the exported static methods (such as factory methods).</summary>
     [JsonPropertyName("staticMethods")]
     public List<ExportedMethodManifest> StaticMethods { get; set; } = [];
+
+    /// <summary>Gets or sets the exported instance events.</summary>
+    [JsonPropertyName("instanceEvents")]
+    public List<ExportedEventManifest> InstanceEvents { get; set; } = [];
+
+    /// <summary>Gets or sets the exported static events.</summary>
+    [JsonPropertyName("staticEvents")]
+    public List<ExportedEventManifest> StaticEvents { get; set; } = [];
 }

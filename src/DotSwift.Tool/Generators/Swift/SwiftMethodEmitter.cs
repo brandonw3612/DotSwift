@@ -455,9 +455,6 @@ internal static class SwiftMethodEmitter
         if (hasCancel)
         {
             EmitCancellationHandleInit(sb, manifest, baseIndent);
-            sb.AppendLine($"{baseIndent}continuation.onTermination = {{ _ in");
-            sb.AppendLine($"{baseIndent}    __cancel.cancel()");
-            sb.AppendLine($"{baseIndent}}}");
             keepAliveItems.Add("__cancel");
         }
         AppendBorrowedObjectKeepAlives(keepAliveItems, method.Parameters, borrowedObjects);
@@ -468,6 +465,13 @@ internal static class SwiftMethodEmitter
         SwiftWireCodecEmitter.EmitReadValue(sb, method.ReturnType, "__decoded", "__reader", baseIndent + "    ", ref tempId);
         sb.AppendLine($"{baseIndent}    return __decoded");
         sb.AppendLine($"{baseIndent}}}");
+        if (hasCancel)
+        {
+            sb.AppendLine($"{baseIndent}continuation.onTermination = {{ [weak __box] _ in");
+            sb.AppendLine($"{baseIndent}    __box?.markTerminated()");
+            sb.AppendLine($"{baseIndent}    __cancel.cancel()");
+            sb.AppendLine($"{baseIndent}}}");
+        }
         sb.AppendLine($"{baseIndent}let __ctx = Unmanaged.passRetained(__box).toOpaque()");
         sb.AppendLine($"{baseIndent}let __cb: {asyncCallbackType} = {{ rawCtx, status, buf in");
         sb.AppendLine($"{baseIndent}    defer {{ {manifest.FreeBufferEntryPoint}(buf) }}");
@@ -503,6 +507,117 @@ internal static class SwiftMethodEmitter
         CloseParameterClosures(sb, openClosures, ref indentLevel);
 
         if (setupCanThrow)
+        {
+            sb.AppendLine("            } catch {");
+            sb.AppendLine("                continuation.finish(throwing: error)");
+            sb.AppendLine("            }");
+        }
+        sb.AppendLine("        }");
+        sb.AppendLine("    }");
+    }
+
+    /// <summary>
+    /// Emits a Swift subscription method returning <c>AsyncThrowingStream&lt;Element, Error&gt;</c>
+    /// with a configurable <c>bufferingPolicy</c> forwarded to both Swift and the C# event channel.
+    /// </summary>
+    public static void EmitEventMethod(
+        StringBuilder sb,
+        ExportManifest manifest,
+        ExportedEventManifest exportedEvent,
+        bool isInstance,
+        ref int tempId,
+        string? protocolSelfTypeName = null)
+    {
+        bool includeDefault = protocolSelfTypeName is null;
+        string elementSwiftType = SwiftFormatting.FormatEventElementType(exportedEvent);
+        string policyType = $"AsyncThrowingStream<{elementSwiftType}, Error>.Continuation.BufferingPolicy";
+        string policyParam = includeDefault
+            ? $"bufferingPolicy: {policyType} = .unbounded"
+            : $"bufferingPolicy: {policyType}";
+        string asyncCallbackType = $"{manifest.SymbolPrefix}_async_callback";
+        string modifier = GetMethodModifier(isInstance, protocolSelfTypeName);
+        int baseIndentLevel = isInstance ? 4 : 3;
+        string baseIndent = new(' ', baseIndentLevel * 4);
+
+        SwiftFormatting.EmitDocComment(sb, exportedEvent.Doc, "    ");
+        sb.AppendLine($"    {modifier} {SwiftFormatting.EscapeIdentifier(exportedEvent.SwiftEventName)}({policyParam}) -> AsyncThrowingStream<{elementSwiftType}, Error> {{");
+        sb.AppendLine($"        return AsyncThrowingStream<{elementSwiftType}, Error>(bufferingPolicy: bufferingPolicy) {{ continuation in");
+        if (isInstance)
+        {
+            sb.AppendLine("            do {");
+            sb.AppendLine($"{baseIndent}let __borrowScope = _DotSwiftBorrowScope()");
+            sb.AppendLine($"{baseIndent}defer {{ __borrowScope.releaseAll() }}");
+            sb.AppendLine($"{baseIndent}let __selfHandle = {SwiftFormatting.FormatScopeSelfBorrowExpression("__borrowScope", protocolSelfTypeName)}");
+        }
+
+        sb.AppendLine($"{baseIndent}let (__policyCode, __policyCapacity) = _dotSwiftEncodeBufferingPolicy(bufferingPolicy)");
+        EmitCancellationHandleInit(sb, manifest, baseIndent);
+
+        var keepAliveItems = new List<string>();
+        if (isInstance) keepAliveItems.Add("self");
+        keepAliveItems.Add("__cancel");
+        string keepAliveArg = FormatKeepAliveArg(keepAliveItems);
+
+        if (exportedEvent.Payload.Count == 0)
+        {
+            sb.AppendLine($"{baseIndent}let __box = _DotSwiftStreamBox<{elementSwiftType}>(continuation: continuation{keepAliveArg}) {{ _, _ in");
+            sb.AppendLine($"{baseIndent}    return ()");
+            sb.AppendLine($"{baseIndent}}}");
+        }
+        else if (exportedEvent.Payload.Count == 1)
+        {
+            sb.AppendLine($"{baseIndent}let __box = _DotSwiftStreamBox<{elementSwiftType}>(continuation: continuation{keepAliveArg}) {{ __data, __len in");
+            sb.AppendLine($"{baseIndent}    var __reader = DotSwiftWireReader(data: __data, length: __len)");
+            SwiftWireCodecEmitter.EmitReadValue(sb, exportedEvent.Payload[0].Type, "__decoded", "__reader", baseIndent + "    ", ref tempId);
+            sb.AppendLine($"{baseIndent}    return __decoded");
+            sb.AppendLine($"{baseIndent}}}");
+        }
+        else
+        {
+            sb.AppendLine($"{baseIndent}let __box = _DotSwiftStreamBox<{elementSwiftType}>(continuation: continuation{keepAliveArg}) {{ __data, __len in");
+            sb.AppendLine($"{baseIndent}    var __reader = DotSwiftWireReader(data: __data, length: __len)");
+            var tupleItems = new List<string>(exportedEvent.Payload.Count);
+            for (int i = 0; i < exportedEvent.Payload.Count; i++)
+            {
+                var item = exportedEvent.Payload[i];
+                string itemVar = $"__item_{i}";
+                SwiftWireCodecEmitter.EmitReadValue(sb, item.Type, itemVar, "__reader", baseIndent + "    ", ref tempId);
+                tupleItems.Add(!string.IsNullOrWhiteSpace(item.Label)
+                    ? $"{SwiftFormatting.EscapeIdentifier(item.Label!)}: {itemVar}"
+                    : itemVar);
+            }
+            sb.AppendLine($"{baseIndent}    return ({string.Join(", ", tupleItems)})");
+            sb.AppendLine($"{baseIndent}}}");
+        }
+
+        sb.AppendLine($"{baseIndent}continuation.onTermination = {{ [weak __box] _ in");
+        sb.AppendLine($"{baseIndent}    __box?.markTerminated()");
+        sb.AppendLine($"{baseIndent}    __cancel.cancel()");
+        sb.AppendLine($"{baseIndent}}}");
+
+        sb.AppendLine($"{baseIndent}let __ctx = Unmanaged.passRetained(__box).toOpaque()");
+        sb.AppendLine($"{baseIndent}let __cb: {asyncCallbackType} = {{ rawCtx, status, buf in");
+        sb.AppendLine($"{baseIndent}    defer {{ {manifest.FreeBufferEntryPoint}(buf) }}");
+        sb.AppendLine($"{baseIndent}    guard let rawCtx = rawCtx else {{ return }}");
+        sb.AppendLine($"{baseIndent}    if status == 0 {{");
+        sb.AppendLine($"{baseIndent}        let box = Unmanaged<_DotSwiftStreamBox<{elementSwiftType}>>.fromOpaque(rawCtx).takeUnretainedValue()");
+        sb.AppendLine($"{baseIndent}        box.onItem(data: buf.data, length: buf.length)");
+        sb.AppendLine($"{baseIndent}    }} else {{");
+        sb.AppendLine($"{baseIndent}        let box = Unmanaged<_DotSwiftStreamBox<{elementSwiftType}>>.fromOpaque(rawCtx).takeRetainedValue()");
+        sb.AppendLine($"{baseIndent}        box.onFinish(status: status, data: buf.data, length: buf.length)");
+        sb.AppendLine($"{baseIndent}    }}");
+        sb.AppendLine($"{baseIndent}}}");
+
+        var callArgs = new List<string>();
+        if (isInstance) callArgs.Add("__selfHandle");
+        callArgs.Add("__policyCode");
+        callArgs.Add("__policyCapacity");
+        callArgs.Add("__cancel.pointer");
+        callArgs.Add("__ctx");
+        callArgs.Add("__cb");
+        sb.AppendLine($"{baseIndent}{exportedEvent.EntryPoint}({string.Join(", ", callArgs)})");
+
+        if (isInstance)
         {
             sb.AppendLine("            } catch {");
             sb.AppendLine("                continuation.finish(throwing: error)");

@@ -28,6 +28,7 @@ internal static class DataFlowAnalyzer
     ) ComputeDirectionalTypes(
         TypeRegistry registry,
         IReadOnlyList<ExportedMethod> methods,
+        IReadOnlyList<ExportedEvent> events,
         IReadOnlyList<ExportedObject> objects,
         IReadOnlyList<ExportedCallbackInterface> callbackInterfaces
     )
@@ -45,6 +46,11 @@ internal static class DataFlowAnalyzer
         foreach (var method in methods)
         {
             PropagateMethod(method);
+        }
+
+        foreach (var exportedEvent in events)
+        {
+            PropagateEvent(exportedEvent);
         }
 
         foreach (var exportedObject in objects)
@@ -90,6 +96,16 @@ internal static class DataFlowAnalyzer
             foreach (var method in exportedObject.StaticMethods)
             {
                 PropagateMethod(method);
+            }
+
+            foreach (var exportedEvent in exportedObject.InstanceEvents)
+            {
+                PropagateEvent(exportedEvent);
+            }
+
+            foreach (var exportedEvent in exportedObject.StaticEvents)
+            {
+                PropagateEvent(exportedEvent);
             }
         }
 
@@ -176,6 +192,18 @@ internal static class DataFlowAnalyzer
             {
                 PropagateDirection(
                     parameter.Type, DataFlowDirection.FromSwift,
+                    dtoByFullName, unionByFullName,
+                    dtoDirections, unionDirections, enumDirections
+                );
+            }
+        }
+
+        void PropagateEvent(ExportedEvent exportedEvent)
+        {
+            foreach (var payloadParam in exportedEvent.PayloadParameters)
+            {
+                PropagateDirection(
+                    payloadParam.Type, DataFlowDirection.ToSwift,
                     dtoByFullName, unionByFullName,
                     dtoDirections, unionDirections, enumDirections
                 );

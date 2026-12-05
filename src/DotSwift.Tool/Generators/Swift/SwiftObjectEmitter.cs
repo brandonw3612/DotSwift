@@ -89,6 +89,13 @@ internal static class SwiftObjectEmitter
             EmitProtocolMethodRequirement(sb, method);
         }
 
+        foreach (var exportedEvent in exportedObject.InstanceEvents)
+        {
+            if (hasMembers) sb.AppendLine();
+            hasMembers = true;
+            EmitProtocolEventRequirement(sb, exportedEvent);
+        }
+
         bool parentProtocolIsDisposable = catalog.AnyAncestorProtocolIsDisposable(exportedObject);
         if (exportedObject.IsDisposable && !parentProtocolIsDisposable)
         {
@@ -126,6 +133,13 @@ internal static class SwiftObjectEmitter
         sb.AppendLine($"    func {SwiftFormatting.EscapeIdentifier(method.SwiftMethodName)}({swiftParams}){asyncClause} throws{returnClause}");
     }
 
+    private static void EmitProtocolEventRequirement(StringBuilder sb, ExportedEventManifest exportedEvent)
+    {
+        string elementSwiftType = SwiftFormatting.FormatEventElementType(exportedEvent);
+        SwiftFormatting.EmitDocComment(sb, exportedEvent.Doc, "    ");
+        sb.AppendLine($"    func {SwiftFormatting.EscapeIdentifier(exportedEvent.SwiftEventName)}(bufferingPolicy: AsyncThrowingStream<{elementSwiftType}, Error>.Continuation.BufferingPolicy) -> AsyncThrowingStream<{elementSwiftType}, Error>");
+    }
+
     /// <summary>
     /// Emits the <c>public extension &lt;Protocol&gt;</c> supplying default C ABI bridging implementations
     /// for all protocol properties and methods as well as trailing default-parameter convenience overloads.
@@ -144,7 +158,9 @@ internal static class SwiftObjectEmitter
         SwiftTypeCatalog catalog,
         ref int tempId)
     {
-        if (exportedObject.Properties.Count == 0 && exportedObject.InstanceMethods.Count == 0)
+        if (exportedObject.Properties.Count == 0
+            && exportedObject.InstanceMethods.Count == 0
+            && exportedObject.InstanceEvents.Count == 0)
         {
             return;
         }
@@ -172,6 +188,19 @@ internal static class SwiftObjectEmitter
             isFirstMember = false;
             SwiftMethodEmitter.EmitMethod(sb, manifest, method, isInstance: true, catalog, ref tempId, protocolSelfTypeName: exportedObject.Name);
             EmitProtocolDefaultParameterOverloads(sb, method, existingMethodSignatures);
+        }
+
+        foreach (var exportedEvent in exportedObject.InstanceEvents)
+        {
+            if (!isFirstMember) sb.AppendLine();
+            isFirstMember = false;
+            SwiftMethodEmitter.EmitEventMethod(sb, manifest, exportedEvent, isInstance: true, ref tempId, protocolSelfTypeName: exportedObject.Name);
+            string elementSwiftType = SwiftFormatting.FormatEventElementType(exportedEvent);
+            string escapedEventName = SwiftFormatting.EscapeIdentifier(exportedEvent.SwiftEventName);
+            sb.AppendLine();
+            sb.AppendLine($"    func {escapedEventName}() -> AsyncThrowingStream<{elementSwiftType}, Error> {{");
+            sb.AppendLine($"        return self.{escapedEventName}(bufferingPolicy: .unbounded)");
+            sb.AppendLine("    }");
         }
 
         sb.AppendLine("}");
@@ -335,6 +364,18 @@ internal static class SwiftObjectEmitter
         {
             sb.AppendLine();
             SwiftMethodEmitter.EmitMethod(sb, manifest, method, isInstance: false, catalog, ref tempId);
+        }
+
+        foreach (var exportedEvent in exportedObject.InstanceEvents)
+        {
+            sb.AppendLine();
+            SwiftMethodEmitter.EmitEventMethod(sb, manifest, exportedEvent, isInstance: true, ref tempId);
+        }
+
+        foreach (var exportedEvent in exportedObject.StaticEvents)
+        {
+            sb.AppendLine();
+            SwiftMethodEmitter.EmitEventMethod(sb, manifest, exportedEvent, isInstance: false, ref tempId);
         }
 
         sb.AppendLine("}");

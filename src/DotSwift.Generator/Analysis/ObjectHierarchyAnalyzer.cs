@@ -224,6 +224,13 @@ internal static class ObjectHierarchyAnalyzer
         var staticMethods = ExtractStaticMethods(
             spec, includedNames, excludedNames, symbolPrefix, registry, usedEntryPoints, diagnostics
         );
+        var instanceEvents = ExtractInstanceEvents(
+            spec, scanTypes, inherited, includedNames, excludedNames,
+            symbolPrefix, registry, usedEntryPoints, diagnostics
+        );
+        var staticEvents = ExtractStaticEvents(
+            spec, includedNames, excludedNames, symbolPrefix, registry, usedEntryPoints, diagnostics
+        );
 
         return new ExportedObject(
             spec.CSharpFullName,
@@ -244,6 +251,8 @@ internal static class ObjectHierarchyAnalyzer
             properties,
             instanceMethods,
             staticMethods,
+            instanceEvents,
+            staticEvents,
             SymbolMetadata.ExtractDocSummary(targetType)
         );
     }
@@ -278,6 +287,16 @@ internal static class ObjectHierarchyAnalyzer
         /// Maps normalized method signatures to the set of conformed exported protocols declaring them.
         /// </summary>
         public Dictionary<string, HashSet<string>> ProtocolMethodOwners { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>
+        /// Contains event names already exported by an ancestor class or its conformed protocols.
+        /// </summary>
+        public HashSet<string> ClassEventNames { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>
+        /// Maps event names to the set of conformed exported protocols declaring them.
+        /// </summary>
+        public Dictionary<string, HashSet<string>> ProtocolEventOwners { get; } = new(StringComparer.Ordinal);
     }
 
     /// <summary>
@@ -333,6 +352,11 @@ internal static class ObjectHierarchyAnalyzer
                 lookup.ClassMethodSignatures.Add(SwiftNaming.BuildExportedMethodSignatureKey(method));
             }
 
+            foreach (var evt in protocolObj.InstanceEvents)
+            {
+                lookup.ClassEventNames.Add(evt.CSharpEventName);
+            }
+
             foreach (string parentProtocol in protocolSpec.ImplementedProtocolFullNames)
             {
                 CollectProtocolIntoClass(parentProtocol, visited);
@@ -355,6 +379,11 @@ internal static class ObjectHierarchyAnalyzer
             foreach (var method in ancestorObj.InstanceMethods)
             {
                 lookup.ClassMethodSignatures.Add(SwiftNaming.BuildExportedMethodSignatureKey(method));
+            }
+
+            foreach (var evt in ancestorObj.InstanceEvents)
+            {
+                lookup.ClassEventNames.Add(evt.CSharpEventName);
             }
 
             foreach (string protocolFullName in ancestorSpec.ImplementedProtocolFullNames)
@@ -396,6 +425,16 @@ internal static class ObjectHierarchyAnalyzer
                 {
                     owners = new HashSet<string>(StringComparer.Ordinal);
                     lookup.ProtocolMethodOwners[signatureKey] = owners;
+                }
+                owners.Add(protocolFullName);
+            }
+
+            foreach (var evt in protocolObj.InstanceEvents)
+            {
+                if (!lookup.ProtocolEventOwners.TryGetValue(evt.CSharpEventName, out var owners))
+                {
+                    owners = new HashSet<string>(StringComparer.Ordinal);
+                    lookup.ProtocolEventOwners[evt.CSharpEventName] = owners;
                 }
                 owners.Add(protocolFullName);
             }
@@ -767,5 +806,98 @@ internal static class ObjectHierarchyAnalyzer
             string.CompareOrdinal(a.EntryPoint, b.EntryPoint)
         );
         return staticMethods.ToImmutableArray();
+    }
+
+    /// <summary>
+    /// Extracts public instance events across <paramref name="scanTypes"/>, deduplicating inherited events
+    /// while re-emitting events that collide across multiple conformed protocols.
+    /// </summary>
+    private static ImmutableArray<ExportedEvent> ExtractInstanceEvents(
+        ObjectSpec spec,
+        List<INamedTypeSymbol> scanTypes,
+        InheritedMemberLookup inherited,
+        HashSet<string>? includedNames,
+        HashSet<string>? excludedNames,
+        string symbolPrefix,
+        TypeRegistry registry,
+        HashSet<string> usedEntryPoints,
+        DiagnosticCollector diagnostics)
+    {
+        var instanceEvents = new List<ExportedEvent>();
+        var seenNames = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var scanType in scanTypes)
+        {
+            foreach (var evt in scanType.GetMembers().OfType<IEventSymbol>())
+            {
+                if (evt.IsStatic || evt.DeclaredAccessibility != Accessibility.Public) continue;
+                if (!EventExtractor.HasPublicAccessors(evt)) continue;
+                if (SymbolMetadata.HasIgnoreAttribute(evt)) continue;
+                if (includedNames is not null && !includedNames.Contains(evt.Name)) continue;
+                if (excludedNames is not null && excludedNames.Contains(evt.Name)) continue;
+                if (!seenNames.Add(evt.Name)) continue;
+                if (inherited.ClassEventNames.Contains(evt.Name)) continue;
+                if (inherited.ProtocolEventOwners.TryGetValue(evt.Name, out var owners)
+                    && owners.Count == 1)
+                    continue;
+
+                var eventAttribute = SymbolMetadata.GetSwiftExportAttribute(evt);
+                EventExtractor.ExtractObjectMemberEvent(
+                    evt,
+                    eventAttribute,
+                    spec.SwiftName,
+                    symbolPrefix,
+                    registry,
+                    instanceEvents,
+                    usedEntryPoints,
+                    diagnostics);
+            }
+        }
+
+        instanceEvents.Sort((a, b) => string.CompareOrdinal(a.EntryPoint, b.EntryPoint));
+        return instanceEvents.ToImmutableArray();
+    }
+
+    /// <summary>
+    /// Extracts concrete public static events declared directly on a class or abstract class.
+    /// Returns an empty array for interfaces.
+    /// </summary>
+    private static ImmutableArray<ExportedEvent> ExtractStaticEvents(
+        ObjectSpec spec,
+        HashSet<string>? includedNames,
+        HashSet<string>? excludedNames,
+        string symbolPrefix,
+        TypeRegistry registry,
+        HashSet<string> usedEntryPoints,
+        DiagnosticCollector diagnostics)
+    {
+        if (spec.IsInterface)
+        {
+            return ImmutableArray<ExportedEvent>.Empty;
+        }
+
+        var staticEvents = new List<ExportedEvent>();
+        foreach (var evt in spec.TargetType.GetMembers().OfType<IEventSymbol>())
+        {
+            if (!evt.IsStatic || evt.IsAbstract || evt.DeclaredAccessibility != Accessibility.Public) continue;
+            if (!EventExtractor.HasPublicAccessors(evt)) continue;
+            if (SymbolMetadata.HasIgnoreAttribute(evt)) continue;
+            if (includedNames is not null && !includedNames.Contains(evt.Name)) continue;
+            if (excludedNames is not null && excludedNames.Contains(evt.Name)) continue;
+
+            var eventAttribute = SymbolMetadata.GetSwiftExportAttribute(evt);
+            EventExtractor.ExtractObjectMemberEvent(
+                evt,
+                eventAttribute,
+                spec.SwiftName,
+                symbolPrefix,
+                registry,
+                staticEvents,
+                usedEntryPoints,
+                diagnostics);
+        }
+
+        staticEvents.Sort((a, b) => string.CompareOrdinal(a.EntryPoint, b.EntryPoint));
+        return staticEvents.ToImmutableArray();
     }
 }

@@ -62,28 +62,15 @@ internal sealed record ExportedObject
     /// <summary>Gets the exported public static methods (such as factory methods).</summary>
     public EquatableArray<ExportedMethod> StaticMethods { get; }
 
+    /// <summary>Gets the exported public instance events.</summary>
+    public EquatableArray<ExportedEvent> InstanceEvents { get; }
+
+    /// <summary>Gets the exported public static events.</summary>
+    public EquatableArray<ExportedEvent> StaticEvents { get; }
+
     /// <summary>
     /// Initializes a new instance of the <see cref="ExportedObject"/> record.
     /// </summary>
-    /// <param name="cSharpFullName">The fully qualified C# type name.</param>
-    /// <param name="swiftName">The exported Swift type name.</param>
-    /// <param name="isInterface">Whether the type is a C# interface.</param>
-    /// <param name="isAbstract">Whether the type is abstract.</param>
-    /// <param name="hasExportedSubtypes">Whether any exported class derives from this type.</param>
-    /// <param name="baseObjectSwiftName">Swift name of the direct exported base class, if any.</param>
-    /// <param name="baseIsDisposable">Whether the exported base class is already disposable.</param>
-    /// <param name="implementedProtocols">Minimal exported Swift protocols conformed to or refined by this type.</param>
-    /// <param name="isDisposable">Whether the type implements <see cref="System.IDisposable"/>.</param>
-    /// <param name="disposeOnDeinit">Whether <c>deinit</c> automatically disposes the instance.</param>
-    /// <param name="releaseEntryPoint">C ABI entry point for releasing the handle.</param>
-    /// <param name="disposeEntryPoint">Optional C ABI entry point for explicit disposal.</param>
-    /// <param name="runtimeTypeEntryPoint">Optional C ABI entry point for runtime subtype tag lookup.</param>
-    /// <param name="runtimeSubtypes">Exported concrete subtypes assignable to this type.</param>
-    /// <param name="constructors">Exported constructors.</param>
-    /// <param name="properties">Exported instance properties.</param>
-    /// <param name="instanceMethods">Exported instance methods.</param>
-    /// <param name="staticMethods">Exported static methods.</param>
-    /// <param name="docComment">Optional XML doc summary.</param>
     public ExportedObject(
         string cSharpFullName,
         string swiftName,
@@ -103,6 +90,8 @@ internal sealed record ExportedObject
         EquatableArray<ExportedObjectProperty> properties,
         EquatableArray<ExportedMethod> instanceMethods,
         EquatableArray<ExportedMethod> staticMethods,
+        EquatableArray<ExportedEvent> instanceEvents = default,
+        EquatableArray<ExportedEvent> staticEvents = default,
         string? docComment = null)
     {
         CSharpFullName = cSharpFullName;
@@ -123,6 +112,8 @@ internal sealed record ExportedObject
         Properties = properties;
         InstanceMethods = instanceMethods;
         StaticMethods = staticMethods;
+        InstanceEvents = instanceEvents;
+        StaticEvents = staticEvents;
         DocComment = docComment;
     }
 }

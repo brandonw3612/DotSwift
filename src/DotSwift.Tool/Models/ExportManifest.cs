@@ -68,6 +68,10 @@ public sealed class ExportManifest
     [JsonPropertyName("methods")]
     public List<ExportedMethodManifest> Methods { get; set; } = [];
 
+    /// <summary>Gets or sets all top-level exported static event descriptors.</summary>
+    [JsonPropertyName("events")]
+    public List<ExportedEventManifest> Events { get; set; } = [];
+
     /// <summary>Gets a value indicating whether any exported method or object member is asynchronous.</summary>
     [JsonIgnore]
     public bool HasAnyAsyncMethods =>
@@ -80,10 +84,17 @@ public sealed class ExportManifest
         Methods.Any(m => m.IsStream)
         || Objects.Any(o => o.InstanceMethods.Any(m => m.IsStream) || o.StaticMethods.Any(m => m.IsStream));
 
-    /// <summary>Gets a value indicating whether any async or streaming method supports cooperative cancellation.</summary>
+    /// <summary>Gets a value indicating whether any static or object event is exported.</summary>
+    [JsonIgnore]
+    public bool HasAnyEvents =>
+        Events.Count > 0
+        || Objects.Any(o => o.InstanceEvents.Count > 0 || o.StaticEvents.Count > 0);
+
+    /// <summary>Gets a value indicating whether any async, streaming, or event export supports cooperative cancellation.</summary>
     [JsonIgnore]
     public bool HasAnyCancellableAsyncMethods =>
-        Methods.Any(m => (m.IsAsync || m.IsStream) && m.HasCancellationToken)
+        HasAnyEvents
+        || Methods.Any(m => (m.IsAsync || m.IsStream) && m.HasCancellationToken)
         || Objects.Any(o =>
             o.InstanceMethods.Any(m => (m.IsAsync || m.IsStream) && m.HasCancellationToken)
             || o.StaticMethods.Any(m => (m.IsAsync || m.IsStream) && m.HasCancellationToken));

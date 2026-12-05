@@ -1,9 +1,9 @@
 namespace DotSwift.Attributes;
 
 /// <summary>
-/// Marks a public static class or public static method to be exported to Swift via the NativeAOT C ABI.
+/// Marks a public static class, public static method, or public static event to be exported to Swift via the NativeAOT C ABI.
 /// </summary>
-[AttributeUsage(AttributeTargets.Class | AttributeTargets.Method, Inherited = false, AllowMultiple = false)]
+[AttributeUsage(AttributeTargets.Class | AttributeTargets.Method | AttributeTargets.Event, Inherited = false, AllowMultiple = false)]
 public sealed class SwiftExportAttribute : Attribute
 {
     /// <summary>

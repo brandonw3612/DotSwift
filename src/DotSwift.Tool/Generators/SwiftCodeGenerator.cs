@@ -37,7 +37,7 @@ public static class SwiftCodeGenerator
             files["Runtime/DotSwiftObject.swift"] = SwiftWireRuntimeGenerator.GenerateObjectRuntime();
         }
 
-        if (manifest.HasAnyAsyncMethods || manifest.HasAnyStreamMethods)
+        if (manifest.HasAnyAsyncMethods || manifest.HasAnyStreamMethods || manifest.HasAnyEvents)
         {
             files["Runtime/DotSwiftAsync.swift"] = SwiftWireRuntimeGenerator.GenerateAsyncRuntime();
         }
@@ -99,26 +99,45 @@ public static class SwiftCodeGenerator
         }
 
         // 5. Exported static API namespaces under Exports/
-        var methodGroups = manifest.Methods
+        var methodsByType = manifest.Methods
             .GroupBy(method => method.TypeName, StringComparer.Ordinal)
-            .OrderBy(group => group.Key, StringComparer.Ordinal);
+            .ToDictionary(group => group.Key, group => group.ToList(), StringComparer.Ordinal);
+        var eventsByType = manifest.Events
+            .GroupBy(evt => evt.TypeName, StringComparer.Ordinal)
+            .ToDictionary(group => group.Key, group => group.ToList(), StringComparer.Ordinal);
+        var exportTypeNames = methodsByType.Keys
+            .Union(eventsByType.Keys, StringComparer.Ordinal)
+            .OrderBy(name => name, StringComparer.Ordinal);
 
-        foreach (var group in methodGroups)
+        foreach (string typeName in exportTypeNames)
         {
             int tempId = 0;
             var sb = CreateFileBuilder(cModuleName);
-            sb.AppendLine($"public enum {SwiftFormatting.EscapeIdentifier(group.Key)} {{");
+            sb.AppendLine($"public enum {SwiftFormatting.EscapeIdentifier(typeName)} {{");
 
             bool isFirst = true;
-            foreach (var method in group)
+            if (methodsByType.TryGetValue(typeName, out var typeMethods))
             {
-                if (!isFirst) sb.AppendLine();
-                isFirst = false;
-                SwiftMethodEmitter.EmitMethod(sb, manifest, method, isInstance: false, catalog, ref tempId);
+                foreach (var method in typeMethods)
+                {
+                    if (!isFirst) sb.AppendLine();
+                    isFirst = false;
+                    SwiftMethodEmitter.EmitMethod(sb, manifest, method, isInstance: false, catalog, ref tempId);
+                }
+            }
+
+            if (eventsByType.TryGetValue(typeName, out var typeEvents))
+            {
+                foreach (var exportedEvent in typeEvents)
+                {
+                    if (!isFirst) sb.AppendLine();
+                    isFirst = false;
+                    SwiftMethodEmitter.EmitEventMethod(sb, manifest, exportedEvent, isInstance: false, ref tempId);
+                }
             }
 
             sb.AppendLine("}");
-            files[$"Exports/{SwiftFormatting.SanitizeFileName(group.Key)}.swift"] = sb.ToString();
+            files[$"Exports/{SwiftFormatting.SanitizeFileName(typeName)}.swift"] = sb.ToString();
         }
 
         return files;

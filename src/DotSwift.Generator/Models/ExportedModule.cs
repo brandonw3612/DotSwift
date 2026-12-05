@@ -47,6 +47,9 @@ internal sealed record ExportedModule
     /// <summary>Gets all top-level exported static methods.</summary>
     public EquatableArray<ExportedMethod> Methods { get; }
 
+    /// <summary>Gets all top-level exported static events.</summary>
+    public EquatableArray<ExportedEvent> Events { get; }
+
     /// <summary>Gets a value indicating whether any exported method or object member is asynchronous.</summary>
     public bool HasAnyAsyncMethods =>
         Methods.Any(m => m.IsAsync)
@@ -57,9 +60,15 @@ internal sealed record ExportedModule
         Methods.Any(m => m.IsStream)
         || Objects.Any(o => o.InstanceMethods.Any(m => m.IsStream) || o.StaticMethods.Any(m => m.IsStream));
 
-    /// <summary>Gets a value indicating whether any async or streaming method accepts a <c>CancellationToken</c>.</summary>
+    /// <summary>Gets a value indicating whether any static or object event is exported.</summary>
+    public bool HasAnyEvents =>
+        Events.Length > 0
+        || Objects.Any(o => o.InstanceEvents.Length > 0 || o.StaticEvents.Length > 0);
+
+    /// <summary>Gets a value indicating whether any async, streaming, or event export uses cooperative cancellation.</summary>
     public bool HasAnyCancellableAsyncMethods =>
-        Methods.Any(m => (m.IsAsync || m.IsStream) && m.HasCancellationToken)
+        HasAnyEvents
+        || Methods.Any(m => (m.IsAsync || m.IsStream) && m.HasCancellationToken)
         || Objects.Any(o =>
             o.InstanceMethods.Any(m => (m.IsAsync || m.IsStream) && m.HasCancellationToken)
             || o.StaticMethods.Any(m => (m.IsAsync || m.IsStream) && m.HasCancellationToken));
@@ -80,7 +89,8 @@ internal sealed record ExportedModule
         EquatableArray<ExportedUnion> unions,
         EquatableArray<ExportedObject> objects,
         EquatableArray<ExportedCallbackInterface> callbackInterfaces,
-        EquatableArray<ExportedMethod> methods)
+        EquatableArray<ExportedMethod> methods,
+        EquatableArray<ExportedEvent> events = default)
     {
         AssemblyName = assemblyName;
         SymbolPrefix = symbolPrefix;
@@ -90,6 +100,7 @@ internal sealed record ExportedModule
         Objects = objects;
         CallbackInterfaces = callbackInterfaces;
         Methods = methods;
+        Events = events;
     }
 
     private bool ContainsAnyTypeMatching(Func<TypeRef, bool> predicate)

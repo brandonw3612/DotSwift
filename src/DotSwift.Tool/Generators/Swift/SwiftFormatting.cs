@@ -192,6 +192,33 @@ internal static class SwiftFormatting
     }
 
     /// <summary>
+    /// Formats the Swift stream element type for an exported C# event:
+    /// <c>Void</c> for signal events, the single element type for 1-payload events,
+    /// or a (labeled or unlabeled) Swift tuple for multi-parameter events.
+    /// </summary>
+    public static string FormatEventElementType(ExportedEventManifest exportedEvent)
+    {
+        if (exportedEvent.Payload.Count == 0)
+        {
+            return "Void";
+        }
+        if (exportedEvent.Payload.Count == 1)
+        {
+            return ToSwiftType(exportedEvent.Payload[0].Type);
+        }
+
+        var parts = new List<string>(exportedEvent.Payload.Count);
+        foreach (var item in exportedEvent.Payload)
+        {
+            string swiftType = ToSwiftType(item.Type);
+            parts.Add(!string.IsNullOrWhiteSpace(item.Label)
+                ? $"{EscapeIdentifier(item.Label!)}: {swiftType}"
+                : swiftType);
+        }
+        return $"({string.Join(", ", parts)})";
+    }
+
+    /// <summary>
     /// Formats a recursive <see cref="TypeRefManifest"/> into idiomatic Swift type syntax
     /// (including <c>any Protocol</c>, <c>(any Protocol)?</c>, <c>[T]</c>, <c>Set&lt;T&gt;</c>, and <c>[K: V]</c>).
     /// </summary>

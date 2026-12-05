@@ -100,6 +100,12 @@ public static class CHeaderGenerator
             EmitMethodPrototype(sb, method, hasSelfParameter: false, manifest.SymbolPrefix, bufferType, asyncCallbackType);
         }
 
+        foreach (var exportedEvent in manifest.Events)
+        {
+            sb.AppendLine();
+            EmitEventPrototype(sb, exportedEvent, hasSelfParameter: false, asyncCallbackType);
+        }
+
         // Stateful object exports
         foreach (var exportedObject in manifest.Objects)
         {
@@ -146,6 +152,16 @@ public static class CHeaderGenerator
             foreach (var method in exportedObject.StaticMethods)
             {
                 EmitMethodPrototype(sb, method, hasSelfParameter: false, manifest.SymbolPrefix, bufferType, asyncCallbackType);
+            }
+
+            foreach (var exportedEvent in exportedObject.InstanceEvents)
+            {
+                EmitEventPrototype(sb, exportedEvent, hasSelfParameter: true, asyncCallbackType);
+            }
+
+            foreach (var exportedEvent in exportedObject.StaticEvents)
+            {
+                EmitEventPrototype(sb, exportedEvent, hasSelfParameter: false, asyncCallbackType);
             }
         }
 
@@ -219,6 +235,25 @@ public static class CHeaderGenerator
 
         string parameterList = cParams.Count == 0 ? "void" : string.Join(", ", cParams);
         sb.AppendLine($"{returnType} {method.EntryPoint}({parameterList});");
+    }
+
+    private static void EmitEventPrototype(
+        StringBuilder sb,
+        ExportedEventManifest exportedEvent,
+        bool hasSelfParameter,
+        string asyncCallbackType)
+    {
+        var cParams = new List<string>();
+        if (hasSelfParameter)
+        {
+            cParams.Add("void* self");
+        }
+        cParams.Add("int8_t buffering_policy");
+        cParams.Add("int32_t buffering_capacity");
+        cParams.Add("void* cancel_handle");
+        cParams.Add("void* context");
+        cParams.Add($"{asyncCallbackType} callback");
+        sb.AppendLine($"void {exportedEvent.EntryPoint}({string.Join(", ", cParams)});");
     }
 
     private static List<string> BuildCParameters(IReadOnlyList<ExportedParameterManifest> parameters, string symbolPrefix)

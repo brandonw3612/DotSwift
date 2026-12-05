@@ -16,6 +16,7 @@ internal static class GeneratorTestHarness
         "System.Runtime.dll",
         "System.Collections.dll",
         "System.Threading.dll",
+        "System.Threading.Channels.dll",
         "System.Threading.Tasks.dll",
         "System.Threading.Tasks.Extensions.dll",
         "System.Memory.dll",
