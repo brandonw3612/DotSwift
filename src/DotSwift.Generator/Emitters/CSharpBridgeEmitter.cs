@@ -130,7 +130,7 @@ internal static class CSharpBridgeEmitter
         sb.AppendLine("        try");
         sb.AppendLine("        {");
         sb.AppendLine("            writer.WriteString(ex.GetType().FullName ?? \"System.Exception\");");
-        sb.AppendLine("            writer.WriteString(ex.Message);");
+        sb.AppendLine("            writer.WriteString(ex.Message ?? string.Empty);");
         sb.AppendLine("            writer.WriteString(ex.StackTrace ?? string.Empty);");
         sb.AppendLine("            return writer.DetachBuffer();");
         sb.AppendLine("        }");
@@ -971,7 +971,7 @@ internal static class CSharpBridgeEmitter
         ref int tempId)
     {
         sb.AppendLine($"    [UnmanagedCallersOnly(EntryPoint = \"{property.SetterEntryPoint}\")]");
-        string valueParams = property.Type.UsesBinaryWire
+        string valueParams = property.Type.UsesBinaryWire || property.Type.Kind == SwiftTypeKind.String
             ? "byte* __value_data, int __value_len"
             : $"{CSharpTypeFormatter.ToAbiScalarType(property.Type)} @value";
         sb.AppendLine($"    public static unsafe void __ObjSet_{objectIndex}_{propertyIndex}(nint __self, {valueParams}, global::DotSwift.Wire.DotSwiftBuffer* __error)");
@@ -1019,7 +1019,7 @@ internal static class CSharpBridgeEmitter
                 continue;
             }
 
-            if (parameter.Type.UsesBinaryWire)
+            if (parameter.Type.UsesBinaryWire || parameter.Type.Kind == SwiftTypeKind.String)
             {
                 abiParams.Add($"byte* __{parameter.Name}_data");
                 abiParams.Add($"int __{parameter.Name}_len");
@@ -1096,7 +1096,7 @@ internal static class CSharpBridgeEmitter
                     case SwiftTypeKind.String:
                     {
                         string managedString = $"__arg_{i}";
-                        sb.AppendLine($"{indent}string {managedString} = global::DotSwift.Runtime.DotSwiftRuntime.ReadUtf8({rawName});");
+                        sb.AppendLine($"{indent}string {managedString} = global::DotSwift.Runtime.DotSwiftRuntime.ReadUtf8(__{parameter.Name}_data, __{parameter.Name}_len);");
                         callArgs[i] = emitIn ? $"in {managedString}" : managedString;
                         break;
                     }
@@ -1206,7 +1206,7 @@ internal static class CSharpBridgeEmitter
                 break;
             case SwiftTypeKind.String:
                 sb.AppendLine($"{indent}string __result = {expression};");
-                sb.AppendLine($"{indent}return global::DotSwift.Runtime.DotSwiftRuntime.AllocUtf8(__result);");
+                sb.AppendLine($"{indent}return global::DotSwift.Runtime.DotSwiftRuntime.AllocUtf8Buffer(__result);");
                 break;
             case SwiftTypeKind.Bool:
                 sb.AppendLine($"{indent}return {expression} ? (byte)1 : (byte)0;");
@@ -1216,6 +1216,7 @@ internal static class CSharpBridgeEmitter
                 break;
             case SwiftTypeKind.Object:
                 sb.AppendLine($"{indent}var __result = {expression};");
+                sb.AppendLine($"{indent}if (__result is null) throw new global::System.NullReferenceException(\"Returned null for non-nullable object '{returnType.SwiftName}'.\");");
                 sb.AppendLine($"{indent}return global::DotSwift.Runtime.DotSwiftObjectHandle.Alloc(__result);");
                 break;
             default:

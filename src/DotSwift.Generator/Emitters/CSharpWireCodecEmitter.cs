@@ -59,6 +59,10 @@ internal static class CSharpWireCodecEmitter
         {
             sb.AppendLine($"    public static void Write_{dto.CodecId}(ref global::DotSwift.Wire.DotSwiftWireWriter w, {dto.CSharpFullName} value)");
             sb.AppendLine("    {");
+            if (!dto.IsValueType)
+            {
+                sb.AppendLine($"        if (value is null) throw new global::System.NullReferenceException(\"Cannot serialize null for non-nullable DTO '{dto.SwiftName}'.\");");
+            }
             foreach (var member in dto.Members)
             {
                 EmitWriteValue(sb, member.Type, $"value.{member.CSharpName}", "w", "        ", codecIdsByFullName, ref tempId);
@@ -131,6 +135,7 @@ internal static class CSharpWireCodecEmitter
         {
             sb.AppendLine($"    public static void Write_{union.CodecId}(ref global::DotSwift.Wire.DotSwiftWireWriter w, {union.CSharpFullName} value)");
             sb.AppendLine("    {");
+            sb.AppendLine($"        if (value is null) throw new global::System.NullReferenceException(\"Cannot serialize null for non-nullable union '{union.SwiftName}'.\");");
             foreach (var variant in union.Variants.OrderByDescending(v => v.ClassDepth).ThenBy(v => v.Tag))
             {
                 string variantVar = $"__v_{variant.Tag}";
@@ -256,9 +261,17 @@ internal static class CSharpWireCodecEmitter
                 sb.AppendLine($"{indent}{writerName}.WriteUri({expression});");
                 break;
             case SwiftTypeKind.Data:
-                sb.AppendLine(type.ListKind == CSharpListKind.ReadOnlyMemory
-                    ? $"{indent}{writerName}.WriteBytes({expression}.Span);"
-                    : $"{indent}{writerName}.WriteBytes({expression});");
+                if (type.ListKind == CSharpListKind.ReadOnlyMemory)
+                {
+                    sb.AppendLine($"{indent}{writerName}.WriteBytes({expression}.Span);");
+                }
+                else
+                {
+                    string dataVar = $"__data_{tempId++}";
+                    sb.AppendLine($"{indent}var {dataVar} = {expression};");
+                    sb.AppendLine($"{indent}if ({dataVar} is null) throw new global::System.NullReferenceException(\"Cannot serialize null for non-nullable byte array.\");");
+                    sb.AppendLine($"{indent}{writerName}.WriteBytes({dataVar});");
+                }
                 break;
             case SwiftTypeKind.Enum:
                 sb.AppendLine($"{indent}{writerName}.{CSharpTypeFormatter.GetPrimitiveWriteMethod(type.UnderlyingKind)}(({CSharpTypeFormatter.ToPrimitiveType(type.UnderlyingKind)}){expression});");
@@ -271,8 +284,13 @@ internal static class CSharpWireCodecEmitter
                 break;
             }
             case SwiftTypeKind.Object:
-                sb.AppendLine($"{indent}{writerName}.WriteInt64((long)global::DotSwift.Runtime.DotSwiftObjectHandle.Alloc({expression}));");
+            {
+                string objVar = $"__obj_{tempId++}";
+                sb.AppendLine($"{indent}var {objVar} = {expression};");
+                sb.AppendLine($"{indent}if ({objVar} is null) throw new global::System.NullReferenceException(\"Cannot serialize null for non-nullable object '{type.SwiftName}'.\");");
+                sb.AppendLine($"{indent}{writerName}.WriteInt64((long)global::DotSwift.Runtime.DotSwiftObjectHandle.Alloc({objVar}));");
                 break;
+            }
             case SwiftTypeKind.Optional:
             {
                 var innerType = type.ElementType!;
@@ -296,40 +314,37 @@ internal static class CSharpWireCodecEmitter
                 var elementType = type.ElementType!;
                 if (elementType.Kind == SwiftTypeKind.UInt8 && type.ListKind == CSharpListKind.Array)
                 {
-                    sb.AppendLine($"{indent}{writerName}.WriteBytes({expression});");
+                    string dataVar = $"__data_{tempId++}";
+                    sb.AppendLine($"{indent}var {dataVar} = {expression};");
+                    sb.AppendLine($"{indent}if ({dataVar} is null) throw new global::System.NullReferenceException(\"Cannot serialize null for non-nullable byte array.\");");
+                    sb.AppendLine($"{indent}{writerName}.WriteBytes({dataVar});");
                     break;
                 }
 
                 string listVar = $"__list_{tempId++}";
                 string itemVar = $"__item_{tempId++}";
                 sb.AppendLine($"{indent}var {listVar} = {expression};");
-                sb.AppendLine($"{indent}if ({listVar} is null)");
-                sb.AppendLine($"{indent}{{");
-                sb.AppendLine($"{indent}    {writerName}.WriteInt32(0);");
-                sb.AppendLine($"{indent}}}");
-                sb.AppendLine($"{indent}else");
-                sb.AppendLine($"{indent}{{");
+                sb.AppendLine($"{indent}if ({listVar} is null) throw new global::System.NullReferenceException(\"Cannot serialize null for non-nullable collection.\");");
                 if (type.ListKind == CSharpListKind.Array)
                 {
-                    sb.AppendLine($"{indent}    {writerName}.WriteInt32({listVar}.Length);");
+                    sb.AppendLine($"{indent}{writerName}.WriteInt32({listVar}.Length);");
                 }
                 else if (type.ListKind == CSharpListKind.List)
                 {
-                    sb.AppendLine($"{indent}    {writerName}.WriteInt32({listVar}.Count);");
+                    sb.AppendLine($"{indent}{writerName}.WriteInt32({listVar}.Count);");
                 }
                 else
                 {
                     string materializedVar = $"__mat_{tempId++}";
                     string elementCsType = CSharpTypeFormatter.FormatManagedType(elementType);
-                    sb.AppendLine($"{indent}    var {materializedVar} = {listVar} as IReadOnlyCollection<{elementCsType}> ?? new List<{elementCsType}>({listVar});");
-                    sb.AppendLine($"{indent}    {writerName}.WriteInt32({materializedVar}.Count);");
+                    sb.AppendLine($"{indent}var {materializedVar} = {listVar} as IReadOnlyCollection<{elementCsType}> ?? new List<{elementCsType}>({listVar});");
+                    sb.AppendLine($"{indent}{writerName}.WriteInt32({materializedVar}.Count);");
                     listVar = materializedVar;
                 }
 
-                sb.AppendLine($"{indent}    foreach (var {itemVar} in {listVar})");
-                sb.AppendLine($"{indent}    {{");
-                EmitWriteValue(sb, elementType, itemVar, writerName, indent + "        ", codecIdsByFullName, ref tempId);
-                sb.AppendLine($"{indent}    }}");
+                sb.AppendLine($"{indent}foreach (var {itemVar} in {listVar})");
+                sb.AppendLine($"{indent}{{");
+                EmitWriteValue(sb, elementType, itemVar, writerName, indent + "    ", codecIdsByFullName, ref tempId);
                 sb.AppendLine($"{indent}}}");
                 break;
             }
@@ -339,17 +354,11 @@ internal static class CSharpWireCodecEmitter
                 string setVar = $"__set_{tempId++}";
                 string itemVar = $"__item_{tempId++}";
                 sb.AppendLine($"{indent}var {setVar} = {expression};");
-                sb.AppendLine($"{indent}if ({setVar} is null)");
+                sb.AppendLine($"{indent}if ({setVar} is null) throw new global::System.NullReferenceException(\"Cannot serialize null for non-nullable set.\");");
+                sb.AppendLine($"{indent}{writerName}.WriteInt32({setVar}.Count);");
+                sb.AppendLine($"{indent}foreach (var {itemVar} in {setVar})");
                 sb.AppendLine($"{indent}{{");
-                sb.AppendLine($"{indent}    {writerName}.WriteInt32(0);");
-                sb.AppendLine($"{indent}}}");
-                sb.AppendLine($"{indent}else");
-                sb.AppendLine($"{indent}{{");
-                sb.AppendLine($"{indent}    {writerName}.WriteInt32({setVar}.Count);");
-                sb.AppendLine($"{indent}    foreach (var {itemVar} in {setVar})");
-                sb.AppendLine($"{indent}    {{");
-                EmitWriteValue(sb, elementType, itemVar, writerName, indent + "        ", codecIdsByFullName, ref tempId);
-                sb.AppendLine($"{indent}    }}");
+                EmitWriteValue(sb, elementType, itemVar, writerName, indent + "    ", codecIdsByFullName, ref tempId);
                 sb.AppendLine($"{indent}}}");
                 break;
             }
@@ -360,18 +369,12 @@ internal static class CSharpWireCodecEmitter
                 string dictVar = $"__dict_{tempId++}";
                 string entryVar = $"__kv_{tempId++}";
                 sb.AppendLine($"{indent}var {dictVar} = {expression};");
-                sb.AppendLine($"{indent}if ({dictVar} is null)");
+                sb.AppendLine($"{indent}if ({dictVar} is null) throw new global::System.NullReferenceException(\"Cannot serialize null for non-nullable dictionary.\");");
+                sb.AppendLine($"{indent}{writerName}.WriteInt32({dictVar}.Count);");
+                sb.AppendLine($"{indent}foreach (var {entryVar} in {dictVar})");
                 sb.AppendLine($"{indent}{{");
-                sb.AppendLine($"{indent}    {writerName}.WriteInt32(0);");
-                sb.AppendLine($"{indent}}}");
-                sb.AppendLine($"{indent}else");
-                sb.AppendLine($"{indent}{{");
-                sb.AppendLine($"{indent}    {writerName}.WriteInt32({dictVar}.Count);");
-                sb.AppendLine($"{indent}    foreach (var {entryVar} in {dictVar})");
-                sb.AppendLine($"{indent}    {{");
-                EmitWriteValue(sb, keyType, $"{entryVar}.Key", writerName, indent + "        ", codecIdsByFullName, ref tempId);
-                EmitWriteValue(sb, valueType, $"{entryVar}.Value", writerName, indent + "        ", codecIdsByFullName, ref tempId);
-                sb.AppendLine($"{indent}    }}");
+                EmitWriteValue(sb, keyType, $"{entryVar}.Key", writerName, indent + "    ", codecIdsByFullName, ref tempId);
+                EmitWriteValue(sb, valueType, $"{entryVar}.Value", writerName, indent + "    ", codecIdsByFullName, ref tempId);
                 sb.AppendLine($"{indent}}}");
                 break;
             }

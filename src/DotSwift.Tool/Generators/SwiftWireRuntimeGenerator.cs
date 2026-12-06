@@ -264,6 +264,13 @@ public static class SwiftWireRuntimeGenerator
                 return url
             }
         }
+
+        internal func _dotSwiftWithUtf8Bytes<R>(_ string: String, _ body: (UnsafePointer<UInt8>?, Int32) throws -> R) rethrows -> R {
+            var copy = string
+            return try copy.withUTF8 { buffer in
+                try body(buffer.baseAddress, Int32(buffer.count))
+            }
+        }
         """;
 
     /// <summary>

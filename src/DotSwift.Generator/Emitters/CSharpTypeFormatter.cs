@@ -63,12 +63,14 @@ internal static class CSharpTypeFormatter
 
     /// <summary>
     /// Maps <paramref name="type"/> to its blittable C ABI return type for <c>[UnmanagedCallersOnly]</c> entry points
-    /// (<c>DotSwiftBuffer</c> for wire-serialized types, or a scalar ABI type otherwise).
+    /// (<c>DotSwiftBuffer</c> for wire-serialized types and strings, or a scalar ABI type otherwise).
     /// </summary>
     /// <param name="type">The resolved return type descriptor.</param>
     /// <returns>The blittable C# return type syntax.</returns>
     public static string ToAbiReturnType(TypeRef type)
-        => type.UsesBinaryWire ? "global::DotSwift.Wire.DotSwiftBuffer" : ToAbiScalarType(type);
+        => type.UsesBinaryWire || type.Kind == SwiftTypeKind.String
+            ? "global::DotSwift.Wire.DotSwiftBuffer"
+            : ToAbiScalarType(type);
 
     /// <summary>
     /// Maps a non-wire <paramref name="type"/> to its blittable C ABI scalar type

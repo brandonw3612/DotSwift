@@ -784,8 +784,8 @@ internal static class SwiftObjectEmitter
             }
             else if (property.Type.Kind == "String")
             {
-                sb.AppendLine("        try value.withCString { __c_val in");
-                sb.AppendLine($"            {property.SetterEntryPoint}(__selfLease.pointer, __c_val, &__err)");
+                sb.AppendLine("        try _dotSwiftWithUtf8Bytes(value) { __s_val_data, __s_val_len in");
+                sb.AppendLine($"            {property.SetterEntryPoint}(__selfLease.pointer, __s_val_data, __s_val_len, &__err)");
                 SwiftMethodEmitter.EmitSyncErrorCheck(sb, manifest, "            ", noThrow: false);
                 sb.AppendLine("        }");
             }

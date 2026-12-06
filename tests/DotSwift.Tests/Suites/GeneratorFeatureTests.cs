@@ -582,4 +582,229 @@ public sealed class GeneratorFeatureTests
             cShim,
             mainSwift);
     }
+
+    [Fact]
+    public void Runtime_StringsPreserveEmbeddedNul_AndNonNullableNullsThrowDotSwiftError()
+    {
+        string source = """
+            using System;
+            using System.Collections.Generic;
+            using DotSwift.Attributes;
+
+            [assembly: SwiftObject(typeof(StrictDemo.Item))]
+            [assembly: SwiftUnion(typeof(StrictDemo.ShapeBase), typeof(StrictDemo.CircleShape))]
+
+            namespace StrictDemo;
+
+            public sealed class Item
+            {
+                public string Label { get; set; } = string.Empty;
+            }
+
+            public abstract class ShapeBase { }
+            public sealed class CircleShape : ShapeBase { public double Radius { get; set; } }
+
+            public sealed class StrictPayload
+            {
+                public string Name { get; set; } = string.Empty;
+                public byte[] Raw { get; set; } = [];
+                public List<string> Tags { get; set; } = [];
+                public HashSet<int> Ids { get; set; } = [];
+                public Dictionary<string, int> Counts { get; set; } = [];
+                public Item Owner { get; set; } = null!;
+                public ShapeBase Shape { get; set; } = null!;
+            }
+
+            [SwiftExport]
+            public static class StrictApi
+            {
+                public static string EchoString(string input) => input;
+                public static Item GetItem() => null!;
+                public static StrictPayload GetPayload() => null!;
+                [SwiftExport(NoThrow = true)]
+                public static string EchoStringNoThrow(string input) => input;
+            }
+            """;
+
+        var (diagnostics, exportsCs, manifestCs, outputCompilation) = GeneratorTestHarness.RunGeneratorWithCompilation(source);
+        GeneratorTestHarness.AssertNoErrors(diagnostics, outputCompilation);
+
+        // Verify C# bridge strict null checks for all non-nullable reference types
+        Assert.Contains("DotSwiftRuntime.AllocUtf8Buffer(__result)", exportsCs);
+        Assert.Contains("DotSwiftRuntime.ReadUtf8(__input_data, __input_len)", exportsCs);
+        Assert.Contains("Returned null for non-nullable object 'Item'", exportsCs);
+        Assert.Contains("Cannot serialize null for non-nullable DTO 'StrictPayload'", exportsCs);
+        Assert.Contains("Cannot serialize null for non-nullable union 'ShapeBase'", exportsCs);
+        Assert.Contains("Cannot serialize null for non-nullable byte array", exportsCs);
+        Assert.Contains("Cannot serialize null for non-nullable collection", exportsCs);
+        Assert.Contains("Cannot serialize null for non-nullable set", exportsCs);
+        Assert.Contains("Cannot serialize null for non-nullable dictionary", exportsCs);
+        Assert.Contains("Cannot serialize null for non-nullable object 'Item'", exportsCs);
+
+        var manifest = GeneratorTestHarness.ParseManifest(manifestCs);
+        string header = CHeaderGenerator.GenerateHeader("CStrictDemoMod", manifest);
+        string pfx = manifest.SymbolPrefix;
+        Assert.Contains($"{pfx}_buffer {pfx}_strict_api_echo_string(const uint8_t* input_data, int32_t input_len, {pfx}_buffer* out_error);", header);
+        Assert.Contains($"void {pfx}_item_set_label(void* self, const uint8_t* value_data, int32_t value_len, {pfx}_buffer* out_error);", header);
+        Assert.Contains($"{pfx}_buffer {pfx}_item_get_label(void* self, {pfx}_buffer* out_error);", header);
+
+        var swiftFiles = SwiftCodeGenerator.GenerateSwiftFiles("CStrictDemoMod", manifest);
+        string apiSwift = swiftFiles["Exports/StrictApi.swift"];
+        Assert.Contains("_dotSwiftWithUtf8Bytes(input)", apiSwift);
+        Assert.Contains("throw DotSwiftError(typeName: \"System.NullReferenceException\", message: \"Returned null handle for Item.\")", apiSwift);
+        Assert.DoesNotContain("fatalError(\"Returned null handle for Item.\")", apiSwift);
+        Assert.DoesNotContain("withCString", apiSwift);
+        Assert.DoesNotContain("String(cString:", apiSwift);
+
+        string itemSwift = swiftFiles["Objects/Item.swift"];
+        Assert.Contains("_dotSwiftWithUtf8Bytes(value)", itemSwift);
+        Assert.DoesNotContain("withCString", itemSwift);
+
+        string echoStrEp = manifest.Methods.Single(m => m.SwiftMethodName == "echoString").EntryPoint;
+        string echoStrNoThrowEp = manifest.Methods.Single(m => m.SwiftMethodName == "echoStringNoThrow").EntryPoint;
+        string getItemEp = manifest.Methods.Single(m => m.SwiftMethodName == "getItem").EntryPoint;
+        string getPayloadEp = manifest.Methods.Single(m => m.SwiftMethodName == "getPayload").EntryPoint;
+        var itemObj = manifest.Objects.Single(o => o.Name == "Item");
+        string itemCtorEp = itemObj.Constructors.Single().EntryPoint;
+        string itemReleaseEp = itemObj.ReleaseEntryPoint;
+        var labelProp = itemObj.Properties.Single(p => p.Name == "label");
+        string getLabelEp = labelProp.GetterEntryPoint;
+        string setLabelEp = labelProp.SetterEntryPoint!;
+
+        string cShim = $$"""
+            #include <stdint.h>
+            #include <stdlib.h>
+            #include <string.h>
+            #include "CStrictDemoMod.h"
+
+            static uint8_t* g_label_data = NULL;
+            static int32_t g_label_len = 0;
+
+            void {{manifest.FreeBufferEntryPoint}}({{pfx}}_buffer buf) {
+                if (buf.data) free(buf.data);
+            }
+
+            void {{manifest.FreeStringEntryPoint}}(char* ptr) {
+                if (ptr) free(ptr);
+            }
+
+            static {{pfx}}_buffer copy_utf8_buf(const uint8_t* data, int32_t len) {
+                if (!data || len <= 0) {
+                    {{pfx}}_buffer empty = { NULL, 0 };
+                    return empty;
+                }
+                uint8_t* copy = (uint8_t*)malloc((size_t)len);
+                memcpy(copy, data, (size_t)len);
+                {{pfx}}_buffer buf = { copy, len };
+                return buf;
+            }
+
+            {{pfx}}_buffer {{echoStrEp}}(const uint8_t* data, int32_t len, {{pfx}}_buffer* out_error) {
+                (void)out_error;
+                return copy_utf8_buf(data, len);
+            }
+
+            {{pfx}}_buffer {{echoStrNoThrowEp}}(const uint8_t* data, int32_t len, {{pfx}}_buffer* out_error) {
+                (void)out_error;
+                return copy_utf8_buf(data, len);
+            }
+
+            void* {{getItemEp}}({{pfx}}_buffer* out_error) {
+                (void)out_error;
+                // Deliberately return NULL without setting out_error to verify Swift throws DotSwiftError instead of fatalError
+                return NULL;
+            }
+
+            {{pfx}}_buffer {{getPayloadEp}}({{pfx}}_buffer* out_error) {
+                (void)out_error;
+                {{pfx}}_buffer empty = { NULL, 0 };
+                return empty;
+            }
+
+            void* {{itemCtorEp}}({{pfx}}_buffer* out_error) {
+                (void)out_error;
+                return (void*)(intptr_t)1;
+            }
+
+            void {{itemReleaseEp}}(void* handle) {
+                (void)handle;
+            }
+
+            void {{setLabelEp}}(void* self_handle, const uint8_t* data, int32_t len, {{pfx}}_buffer* out_error) {
+                (void)self_handle;
+                (void)out_error;
+                if (g_label_data) { free(g_label_data); g_label_data = NULL; }
+                g_label_len = len;
+                if (data && len > 0) {
+                    g_label_data = (uint8_t*)malloc((size_t)len);
+                    memcpy(g_label_data, data, (size_t)len);
+                }
+            }
+
+            {{pfx}}_buffer {{getLabelEp}}(void* self_handle, {{pfx}}_buffer* out_error) {
+                (void)self_handle;
+                (void)out_error;
+                return copy_utf8_buf(g_label_data, g_label_len);
+            }
+            """;
+
+        string mainSwift = """
+            import Foundation
+
+            func fail(_ msg: String) -> Never {
+                fputs("FAIL: \(msg)\n", stderr)
+                exit(1)
+            }
+
+            do {
+                // 1. Direct string parameter & return preserve embedded NUL bytes losslessly
+                let withNul = "hello\0world\0!"
+                let echoed = try StrictApi.echoString(input: withNul)
+                if echoed != withNul || Array(echoed.utf8) != Array(withNul.utf8) {
+                    fail("Embedded NUL truncated in echoString: \(Array(echoed.utf8))")
+                }
+
+                // 2. Empty string round-trip
+                let empty = try StrictApi.echoString(input: "")
+                if !empty.isEmpty {
+                    fail("Expected empty string")
+                }
+
+                // 3. NoThrow string method also preserves embedded NUL
+                let noThrowEcho = StrictApi.echoStringNoThrow(input: withNul)
+                if noThrowEcho != withNul {
+                    fail("Embedded NUL truncated in echoStringNoThrow")
+                }
+
+                // 4. Object property string setter & getter preserve embedded NUL
+                let item = try Item()
+                try item.setLabel(withNul)
+                let label = try item.label
+                if label != withNul || Array(label.utf8) != Array(withNul.utf8) {
+                    fail("Embedded NUL truncated in property getter/setter")
+                }
+
+                // 5. Null handle returned for non-nullable Object throws DotSwiftError instead of fatalError
+                do {
+                    _ = try StrictApi.getItem()
+                    fail("Expected DotSwiftError when getItem returns NULL")
+                } catch let err as DotSwiftError where err.typeName == "System.NullReferenceException" {
+                    // expected
+                } catch {
+                    fail("Expected NullReferenceException DotSwiftError, got \(error)")
+                }
+
+                print("ALL_STRICT_NULL_AND_NUL_TESTS_PASSED")
+            } catch {
+                fail("Unexpected error: \(error)")
+            }
+            """;
+
+        GeneratorTestHarness.AssertSwiftRuntimeExecution(
+            "CStrictDemoMod",
+            manifest,
+            swiftFiles,
+            cShim,
+            mainSwift);
+    }
 }

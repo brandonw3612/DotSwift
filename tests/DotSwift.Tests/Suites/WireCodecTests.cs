@@ -1,3 +1,4 @@
+using DotSwift.Runtime;
 using DotSwift.Wire;
 
 namespace DotSwift.Tests.Suites;
@@ -80,5 +81,55 @@ public sealed class WireCodecTests
                 DotSwiftBuffer.Free(buffer);
             }
         }
+    }
+
+    [Fact]
+    public unsafe void Utf8BufferAndWireWriter_PreserveEmbeddedNulAndRejectNull()
+    {
+        // Embedded NUL round-trip via direct UTF-8 buffer helpers
+        const string withNul = "alpha\0beta\0gamma";
+        DotSwiftBuffer buf = DotSwiftRuntime.AllocUtf8Buffer(withNul);
+        try
+        {
+            Assert.Equal(System.Text.Encoding.UTF8.GetByteCount(withNul), buf.Length);
+            Assert.Equal(withNul, DotSwiftRuntime.ReadUtf8(buf.Data, buf.Length));
+        }
+        finally
+        {
+            DotSwiftBuffer.Free(buf);
+        }
+
+        DotSwiftBuffer emptyBuf = DotSwiftRuntime.AllocUtf8Buffer(string.Empty);
+        Assert.Equal(0, emptyBuf.Length);
+        Assert.Equal(string.Empty, DotSwiftRuntime.ReadUtf8(emptyBuf.Data, emptyBuf.Length));
+
+        // Null rejection for non-nullable strings and Uris
+        Assert.Throws<NullReferenceException>(() => DotSwiftRuntime.AllocUtf8Buffer(null!));
+
+        Assert.Throws<NullReferenceException>(() =>
+        {
+            var writer = new DotSwiftWireWriter();
+            try
+            {
+                writer.WriteString(null!);
+            }
+            finally
+            {
+                writer.Dispose();
+            }
+        });
+
+        Assert.Throws<NullReferenceException>(() =>
+        {
+            var writer = new DotSwiftWireWriter();
+            try
+            {
+                writer.WriteUri(null!);
+            }
+            finally
+            {
+                writer.Dispose();
+            }
+        });
     }
 }

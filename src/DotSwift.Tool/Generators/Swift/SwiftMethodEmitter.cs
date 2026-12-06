@@ -222,12 +222,14 @@ internal static class SwiftMethodEmitter
             }
             else if (parameter.Type.Kind == "String")
             {
-                string cStringVar = $"__c_{parameter.Name}";
+                string dataVar = $"__s_{i}_data";
+                string lenVar = $"__s_{i}_len";
                 string prefix = formatClosurePrefix(openClosures, indentLevel);
-                sb.AppendLine($"{prefix}{SwiftFormatting.EscapeIdentifier(parameter.Name)}.withCString {{ {cStringVar} in");
+                sb.AppendLine($"{prefix}_dotSwiftWithUtf8Bytes({SwiftFormatting.EscapeIdentifier(parameter.Name)}) {{ {dataVar}, {lenVar} in");
                 indentLevel++;
                 openClosures++;
-                callArgs.Add(cStringVar);
+                callArgs.Add(dataVar);
+                callArgs.Add(lenVar);
             }
             else if (parameter.Type.Kind == "Bool")
             {
@@ -348,16 +350,16 @@ internal static class SwiftMethodEmitter
                 break;
 
             case "String":
-                sb.AppendLine($"{bodyIndent}let __ptr = {cCall}");
+                sb.AppendLine($"{bodyIndent}let __buf = {cCall}");
                 EmitSyncErrorCheck(
                     sb,
                     manifest,
                     bodyIndent,
                     noThrow,
-                    cleanupStatementOnError: $"if let __p = __ptr {{ {manifest.FreeStringEntryPoint}(__p) }}");
-                sb.AppendLine($"{bodyIndent}guard let __ptr = __ptr else {{ return \"\" }}");
-                sb.AppendLine($"{bodyIndent}defer {{ {manifest.FreeStringEntryPoint}(__ptr) }}");
-                sb.AppendLine($"{bodyIndent}return String(cString: __ptr)");
+                    cleanupStatementOnError: $"if __buf.data != nil {{ {manifest.FreeBufferEntryPoint}(__buf) }}");
+                sb.AppendLine($"{bodyIndent}defer {{ if __buf.data != nil {{ {manifest.FreeBufferEntryPoint}(__buf) }} }}");
+                sb.AppendLine($"{bodyIndent}guard __buf.length > 0, let __data = __buf.data else {{ return \"\" }}");
+                sb.AppendLine($"{bodyIndent}return String(decoding: UnsafeBufferPointer(start: __data, count: Int(__buf.length)), as: UTF8.self)");
                 break;
 
             case "Enum":
@@ -374,8 +376,11 @@ internal static class SwiftMethodEmitter
                 string helperName = SwiftFormatting.SanitizeHelperName(returnType.Name!);
                 sb.AppendLine($"{bodyIndent}let __ptr = {cCall}");
                 EmitSyncErrorCheck(sb, manifest, bodyIndent, noThrow);
+                string nullAction = noThrow
+                    ? $"fatalError(\"Returned null handle for {returnType.Name}.\")"
+                    : $"throw DotSwiftError(typeName: \"System.NullReferenceException\", message: \"Returned null handle for {returnType.Name}.\")";
                 sb.AppendLine($"{bodyIndent}guard let __validPtr = __ptr else {{");
-                sb.AppendLine($"{bodyIndent}    fatalError(\"Returned null handle for {returnType.Name}.\")");
+                sb.AppendLine($"{bodyIndent}    {nullAction}");
                 sb.AppendLine($"{bodyIndent}}}");
                 sb.AppendLine($"{bodyIndent}return _dotSwiftWrap_{helperName}(__validPtr)");
                 break;

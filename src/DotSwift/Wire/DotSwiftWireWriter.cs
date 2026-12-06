@@ -147,13 +147,20 @@ public unsafe ref struct DotSwiftWireWriter
     );
 
     /// <summary>
-    /// Writes a UTF-8 encoded <see cref="string"/> prefixed by its 32-bit little-endian byte length.
-    /// When <paramref name="value"/> is <see langword="null"/> or empty, writes a length of <c>0</c>.
+    /// Writes a non-nullable UTF-8 encoded <see cref="string"/> prefixed by its 32-bit little-endian byte length.
     /// </summary>
-    /// <param name="value">The string to write, or <see langword="null"/>.</param>
-    public void WriteString(string? value)
+    /// <param name="value">The non-null string to write.</param>
+    /// <exception cref="NullReferenceException">
+    /// Thrown when <paramref name="value"/> is <see langword="null"/>.
+    /// </exception>
+    public void WriteString(string value)
     {
-        if (string.IsNullOrEmpty(value))
+        if (value is null)
+        {
+            throw new NullReferenceException("Cannot serialize null for a non-nullable string.");
+        }
+
+        if (value.Length == 0)
         {
             WriteInt32(0);
             return;
@@ -216,10 +223,21 @@ public unsafe ref struct DotSwiftWireWriter
     public void WriteDecimal(decimal value) => WriteString(value.ToString(CultureInfo.InvariantCulture));
 
     /// <summary>
-    /// Writes a <see cref="Uri"/> as its original UTF-8 string representation.
+    /// Writes a non-nullable <see cref="Uri"/> as its original UTF-8 string representation.
     /// </summary>
     /// <param name="value">The <see cref="Uri"/> to write.</param>
-    public void WriteUri(Uri value) => WriteString(value.OriginalString);
+    /// <exception cref="NullReferenceException">
+    /// Thrown when <paramref name="value"/> is <see langword="null"/>.
+    /// </exception>
+    public void WriteUri(Uri value)
+    {
+        if (value is null)
+        {
+            throw new NullReferenceException("Cannot serialize null for a non-nullable Uri.");
+        }
+
+        WriteString(value.OriginalString);
+    }
 
     /// <summary>
     /// Detaches ownership of the underlying native buffer for returning across the C ABI

@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Text;
+using DotSwift.Wire;
 
 namespace DotSwift.Runtime;
 
@@ -8,6 +9,56 @@ namespace DotSwift.Runtime;
 /// </summary>
 public static unsafe class DotSwiftRuntime
 {
+    /// <summary>
+    /// Allocates a length-prefixed UTF-8 <see cref="DotSwiftBuffer"/> on the native heap for returning
+    /// non-nullable strings to Swift without NUL truncation.
+    /// Swift must release the returned buffer by calling the generated <c>*_free_buffer</c> export.
+    /// </summary>
+    /// <param name="value">The managed string to encode as UTF-8.</param>
+    /// <returns>
+    /// A <see cref="DotSwiftBuffer"/> containing the UTF-8 bytes and exact byte length,
+    /// or a zero-length default buffer when <paramref name="value"/> is empty.
+    /// </returns>
+    /// <exception cref="NullReferenceException">
+    /// Thrown when <paramref name="value"/> is <see langword="null"/>.
+    /// </exception>
+    public static DotSwiftBuffer AllocUtf8Buffer(string value)
+    {
+        if (value is null)
+        {
+            throw new NullReferenceException("Cannot marshal null for a non-nullable string.");
+        }
+
+        if (value.Length == 0)
+        {
+            return default;
+        }
+
+        int byteCount = Encoding.UTF8.GetByteCount(value);
+        byte* buffer = (byte*)NativeMemory.Alloc((nuint)byteCount);
+        Encoding.UTF8.GetBytes(value.AsSpan(), new Span<byte>(buffer, byteCount));
+        return new DotSwiftBuffer(buffer, byteCount);
+    }
+
+    /// <summary>
+    /// Reads a length-prefixed UTF-8 byte sequence passed from Swift into a managed <see cref="string"/>,
+    /// preserving embedded NUL (<c>'\0'</c>) characters losslessly.
+    /// </summary>
+    /// <param name="data">Pointer to UTF-8 bytes, or <see langword="null"/> when empty.</param>
+    /// <param name="length">Exact UTF-8 byte length.</param>
+    /// <returns>
+    /// The decoded managed string, or <see cref="string.Empty"/> when <paramref name="length"/> is zero or negative.
+    /// </returns>
+    public static string ReadUtf8(byte* data, int length)
+    {
+        if (length <= 0 || data is null)
+        {
+            return string.Empty;
+        }
+
+        return Encoding.UTF8.GetString(data, length);
+    }
+
     /// <summary>
     /// Allocates a null-terminated UTF-8 buffer on the native heap for returning strings to Swift.
     /// Swift must release the returned pointer by calling the generated <c>*_free_string</c> export.

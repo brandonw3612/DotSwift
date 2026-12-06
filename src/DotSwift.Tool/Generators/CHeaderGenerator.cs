@@ -132,12 +132,14 @@ public static class CHeaderGenerator
             {
                 if (!property.OmitGetter && !string.IsNullOrEmpty(property.GetterEntryPoint))
                 {
-                    string returnType = property.Type.UsesBinaryWire ? bufferType : ToCType(property.Type, isReturn: true, manifest.SymbolPrefix);
+                    string returnType = property.Type.UsesBinaryWire || property.Type.Kind == "String"
+                        ? bufferType
+                        : ToCType(property.Type, isReturn: true, manifest.SymbolPrefix);
                     sb.AppendLine($"{returnType} {property.GetterEntryPoint}(void* self, {bufferType}* out_error);");
                 }
                 if (!string.IsNullOrEmpty(property.SetterEntryPoint))
                 {
-                    string valueParam = property.Type.UsesBinaryWire
+                    string valueParam = property.Type.UsesBinaryWire || property.Type.Kind == "String"
                         ? "const uint8_t* value_data, int32_t value_len"
                         : $"{ToCType(property.Type, isReturn: false, manifest.SymbolPrefix)} value";
                     sb.AppendLine($"void {property.SetterEntryPoint}(void* self, {valueParam}, {bufferType}* out_error);");
@@ -207,7 +209,7 @@ public static class CHeaderGenerator
         bool usesCallback = method.IsAsync || method.IsStream;
         string returnType = usesCallback
             ? "void"
-            : method.ReturnType.UsesBinaryWire
+            : method.ReturnType.UsesBinaryWire || method.ReturnType.Kind == "String"
                 ? bufferType
                 : ToCType(method.ReturnType, isReturn: true, symbolPrefix);
 
@@ -261,7 +263,7 @@ public static class CHeaderGenerator
         var cParams = new List<string>();
         foreach (var parameter in parameters)
         {
-            if (parameter.Type.UsesBinaryWire)
+            if (parameter.Type.UsesBinaryWire || parameter.Type.Kind == "String")
             {
                 cParams.Add($"const uint8_t* {parameter.Name}_data");
                 cParams.Add($"int32_t {parameter.Name}_len");
