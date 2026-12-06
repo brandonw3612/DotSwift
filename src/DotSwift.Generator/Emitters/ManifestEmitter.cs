@@ -214,7 +214,6 @@ internal static class ManifestEmitter
             }
             sb.AppendLine("],");
             sb.AppendLine($"      \"isDisposable\": {(exportedObject.IsDisposable ? "true" : "false")},");
-            sb.AppendLine($"      \"disposeOnDeinit\": {(exportedObject.DisposeOnDeinit ? "true" : "false")},");
             sb.AppendLine($"      \"releaseEntryPoint\": {QuoteJson(exportedObject.ReleaseEntryPoint)},");
             if (!string.IsNullOrEmpty(exportedObject.DisposeEntryPoint))
             {

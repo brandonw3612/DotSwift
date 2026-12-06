@@ -6,7 +6,8 @@ namespace DotSwift.Tool.Generators.Swift;
 /// <summary>
 /// Emits Swift stateful object types under <c>Objects/</c>: <c>protocol</c>s with default extensions and opaque
 /// proxy classes for C# interfaces, as well as <c>class</c>/<c>final class</c> hierarchies with thread-safe
-/// <c>GCHandle</c> management, RAII <c>deinit</c>, explicit <c>dispose()</c>, and runtime subtype dispatch helpers.
+/// <c>GCHandle</c> management, <c>deinit</c> handle release, explicit <c>dispose()</c> / <c>DotSwiftDisposable</c>,
+/// and runtime subtype dispatch helpers.
 /// </summary>
 internal static class SwiftObjectEmitter
 {
@@ -56,11 +57,17 @@ internal static class SwiftObjectEmitter
         string protocolName = SwiftFormatting.EscapeIdentifier(exportedObject.Name);
         string helperName = SwiftFormatting.SanitizeHelperName(exportedObject.Name);
         string proxyName = $"_{helperName}Proxy";
-        string parents = exportedObject.ImplementedProtocols.Count > 0
-            ? string.Join(", ", exportedObject.ImplementedProtocols.Select(SwiftFormatting.EscapeIdentifier))
-            : "AnyObject, Sendable";
+        bool parentProtocolIsDisposable = catalog.AnyAncestorProtocolIsDisposable(exportedObject);
+        var parentList = exportedObject.ImplementedProtocols.Count > 0
+            ? exportedObject.ImplementedProtocols.Select(SwiftFormatting.EscapeIdentifier).ToList()
+            : new List<string> { "AnyObject", "Sendable" };
+        if (exportedObject.IsDisposable && !parentProtocolIsDisposable)
+        {
+            parentList.Add("DotSwiftDisposable");
+        }
+        string parents = string.Join(", ", parentList);
 
-        SwiftFormatting.EmitDocComment(sb, exportedObject.Doc, string.Empty);
+        EmitObjectDocComment(sb, exportedObject);
         sb.AppendLine($"public protocol {protocolName}: {parents} {{");
 
         bool hasMembers = false;
@@ -94,13 +101,6 @@ internal static class SwiftObjectEmitter
             if (hasMembers) sb.AppendLine();
             hasMembers = true;
             EmitProtocolEventRequirement(sb, exportedEvent);
-        }
-
-        bool parentProtocolIsDisposable = catalog.AnyAncestorProtocolIsDisposable(exportedObject);
-        if (exportedObject.IsDisposable && !parentProtocolIsDisposable)
-        {
-            if (hasMembers) sb.AppendLine();
-            sb.AppendLine("    func dispose() throws");
         }
 
         sb.AppendLine("}");
@@ -329,8 +329,12 @@ internal static class SwiftObjectEmitter
             hasBase ? SwiftFormatting.EscapeIdentifier(exportedObject.BaseObject!) : "@unchecked Sendable"
         };
         inheritanceItems.AddRange(exportedObject.ImplementedProtocols.Select(SwiftFormatting.EscapeIdentifier));
+        if (exportedObject.IsDisposable && !exportedObject.BaseIsDisposable && !catalog.AnyAncestorProtocolIsDisposable(exportedObject))
+        {
+            inheritanceItems.Add("DotSwiftDisposable");
+        }
 
-        SwiftFormatting.EmitDocComment(sb, exportedObject.Doc, string.Empty);
+        EmitObjectDocComment(sb, exportedObject);
         sb.AppendLine($"{classModifier} {className}: {string.Join(", ", inheritanceItems)} {{");
 
         EmitClassHandleInfrastructure(sb, exportedObject, hasBase);
@@ -515,6 +519,25 @@ internal static class SwiftObjectEmitter
         sb.AppendLine("    }");
     }
 
+    private static void EmitObjectDocComment(StringBuilder sb, ExportedObjectManifest exportedObject)
+    {
+        bool hasDoc = !string.IsNullOrWhiteSpace(exportedObject.Doc);
+        if (hasDoc)
+        {
+            SwiftFormatting.EmitDocComment(sb, exportedObject.Doc, string.Empty);
+        }
+
+        if (exportedObject.IsDisposable)
+        {
+            if (hasDoc)
+            {
+                sb.AppendLine("///");
+            }
+            sb.AppendLine("/// - Important: Swift `deinit` only frees the .NET GC handle and does not automatically call `dispose()`.");
+            sb.AppendLine("///   Call `dispose()` explicitly or use `use(_:)` for deterministic cleanup.");
+        }
+    }
+
     /// <summary>
     /// Emits the public throwing <c>dispose()</c> method that atomically marks the object disposed
     /// and invokes the .NET <see cref="IDisposable.Dispose"/> entry point immediately if no borrows are active,
@@ -526,6 +549,10 @@ internal static class SwiftObjectEmitter
     private static void EmitDisposeMethod(StringBuilder sb, ExportManifest manifest, string disposeEntryPoint)
     {
         string bufferType = $"{manifest.SymbolPrefix}_buffer";
+        sb.AppendLine("    /// Disposes the underlying .NET object and releases its GC handle.");
+        sb.AppendLine("    ///");
+        sb.AppendLine("    /// - Important: Swift `deinit` does not call `dispose()` automatically.");
+        sb.AppendLine("    ///   Call `dispose()` explicitly or use `use(_:)` when deterministic cleanup is required.");
         sb.AppendLine("    public func dispose() throws {");
         sb.AppendLine("        _lock.lock()");
         sb.AppendLine("        if _handleState.isDisposed {");

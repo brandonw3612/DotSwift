@@ -189,9 +189,6 @@ internal static class ObjectHierarchyAnalyzer
         bool baseIsDisposable = spec.BaseObjectFullName is not null
             && extractedObjectsByFullName.TryGetValue(spec.BaseObjectFullName, out var baseObject)
             && baseObject.IsDisposable;
-        bool disposeOnDeinit = SymbolMetadata.GetNamedBoolArgument(
-            spec.Attribute, "DisposeOnDeinit", defaultValue: true
-        );
 
         string releaseEntryPoint = SwiftNaming.AllocateUniqueEntryPoint(
             $"{symbolPrefix}_{objectSnakeName}_release",
@@ -242,7 +239,6 @@ internal static class ObjectHierarchyAnalyzer
             baseIsDisposable,
             spec.ImplementedProtocolSwiftNames.ToImmutableArray(),
             isDisposable,
-            disposeOnDeinit,
             releaseEntryPoint,
             disposeEntryPoint,
             runtimeTypeEntryPoint,

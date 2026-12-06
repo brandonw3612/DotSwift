@@ -14,7 +14,7 @@ public sealed class StatefulObjectAndPolymorphismTests
             using System.Threading.Tasks;
             using DotSwift.Attributes;
 
-            [assembly: SwiftObject(typeof(Domain.CounterSession), DisposeOnDeinit = true)]
+            [assembly: SwiftObject(typeof(Domain.CounterSession))]
             [assembly: SwiftStatic(typeof(Domain.MathHelpers), Name = "Math")]
 
             namespace Domain
@@ -42,6 +42,7 @@ public sealed class StatefulObjectAndPolymorphismTests
         var (diagnostics, exportsCs, manifestCs, outputCompilation) = GeneratorTestHarness.RunGeneratorWithCompilation(source);
         GeneratorTestHarness.AssertNoErrors(diagnostics, outputCompilation);
         Assert.Contains("__ObjRelease_0", exportsCs);
+        Assert.Contains("DotSwiftObjectHandle.Release(handle);", exportsCs);
         Assert.Contains("__ObjDispose_0", exportsCs);
         Assert.Contains("test_assembly_math_add", exportsCs);
         Assert.DoesNotContain("InternalOnly", exportsCs);
@@ -53,7 +54,9 @@ public sealed class StatefulObjectAndPolymorphismTests
         Assert.True(swiftFiles.ContainsKey("Exports/Math.swift"));
 
         string objectSwift = swiftFiles["Objects/CounterSession.swift"];
-        Assert.Contains("public final class CounterSession: @unchecked Sendable", objectSwift);
+        Assert.Contains("public final class CounterSession: @unchecked Sendable, DotSwiftDisposable", objectSwift);
+        Assert.Contains("/// - Important: Swift `deinit` only frees the .NET GC handle and does not automatically call `dispose()`.", objectSwift);
+        Assert.Contains("///   Call `dispose()` explicitly or use `use(_:)` for deterministic cleanup.", objectSwift);
         Assert.Contains("public init(start: Int32 = 0) throws", objectSwift);
         Assert.Contains("public func dispose() throws", objectSwift);
         Assert.Contains("keepAlive: [self, __cancel]", objectSwift);
@@ -200,7 +203,8 @@ public sealed class StatefulObjectAndPolymorphismTests
         Assert.True(swiftFiles.ContainsKey("Runtime/DotSwiftObject.swift"));
 
         string playableSwift = swiftFiles["Objects/Playable.swift"];
-        Assert.Contains("public protocol Playable: AnyObject, Sendable", playableSwift);
+        Assert.Contains("public protocol Playable: AnyObject, Sendable, DotSwiftDisposable", playableSwift);
+        Assert.Contains("/// - Important: Swift `deinit` only frees the .NET GC handle and does not automatically call `dispose()`.", playableSwift);
         Assert.Contains("func play(song: String, repeatCount: Int32) throws -> String", playableSwift);
         Assert.Contains("func play(song: String) throws -> String", playableSwift);
         Assert.Contains("func dispose() throws", playableSwift);
@@ -208,20 +212,27 @@ public sealed class StatefulObjectAndPolymorphismTests
 
         string superSwift = swiftFiles["Objects/SuperPlayable.swift"];
         Assert.Contains("public protocol SuperPlayable: Playable", superSwift);
+        Assert.DoesNotContain("DotSwiftDisposable", superSwift);
+        Assert.Contains("/// - Important: Swift `deinit` only frees the .NET GC handle and does not automatically call `dispose()`.", superSwift);
         Assert.DoesNotContain("    func dispose() throws\n}", superSwift);
 
         string animalSwift = swiftFiles["Objects/AnimalBase.swift"];
         Assert.Contains("public class AnimalBase: @unchecked Sendable", animalSwift);
+        Assert.DoesNotContain("DotSwiftDisposable", animalSwift);
+        Assert.DoesNotContain("- Important:", animalSwift);
         Assert.Contains("public static func createDefault() throws -> AnimalBase", animalSwift);
         Assert.DoesNotContain("public init(", animalSwift);
 
         string dogSwift = swiftFiles["Objects/Dog.swift"];
         Assert.Contains("public class Dog: AnimalBase, Playable", dogSwift);
+        Assert.DoesNotContain("DotSwiftDisposable", dogSwift);
+        Assert.Contains("/// - Important: Swift `deinit` only frees the .NET GC handle and does not automatically call `dispose()`.", dogSwift);
         Assert.Contains("public func setLabel(_ value: String) throws", dogSwift);
         Assert.DoesNotContain("public var label:", dogSwift);
 
         string guideSwift = swiftFiles["Objects/GuideDog.swift"];
         Assert.Contains("public final class GuideDog: Dog", guideSwift);
+        Assert.Contains("/// - Important: Swift `deinit` only frees the .NET GC handle and does not automatically call `dispose()`.", guideSwift);
         Assert.Contains("public override init(name: String) throws", guideSwift);
         Assert.DoesNotContain("public func dispose() throws", guideSwift);
 
@@ -278,6 +289,11 @@ public sealed class StatefulObjectAndPolymorphismTests
                 try ZooApi.acceptHolder(holder: holder)
 
                 let fetched: any Playable = try await ZooApi.fetchPlayable()
+                _ = try fetched.use { p in try p.play(song: "Scoped") }
+                _ = try await GuideDog(name: "Scoped").use { g in
+                    _ = try g.guide()
+                    return try await g.prepare()
+                }
                 _ = try fetched.coreId
 
                 for try await item in ZooApi.streamPlayables() {
@@ -387,7 +403,7 @@ public sealed class StatefulObjectAndPolymorphismTests
             using DotSwift.Attributes;
 
             [assembly: SwiftObject(typeof(SafeBorrow.BaseHandle))]
-            [assembly: SwiftObject(typeof(SafeBorrow.Worker), DisposeOnDeinit = true)]
+            [assembly: SwiftObject(typeof(SafeBorrow.Worker))]
 
             namespace SafeBorrow;
 
@@ -429,6 +445,8 @@ public sealed class StatefulObjectAndPolymorphismTests
         var swiftFiles = SwiftCodeGenerator.GenerateSwiftFiles("CSafeBorrowMod", manifest);
 
         string runtimeSwift = swiftFiles["Runtime/DotSwiftObject.swift"];
+        Assert.Contains("public protocol DotSwiftDisposable: Sendable", runtimeSwift);
+        Assert.Contains("func use<R>(_ body: (Self) throws -> R) throws -> R", runtimeSwift);
         Assert.Contains("internal protocol _DotSwiftObjectHandleProvider: AnyObject, Sendable", runtimeSwift);
         Assert.Contains("internal struct _DotSwiftHandleLease", runtimeSwift);
         Assert.Contains("internal final class _DotSwiftBorrowScope: @unchecked Sendable", runtimeSwift);
@@ -441,6 +459,7 @@ public sealed class StatefulObjectAndPolymorphismTests
         Assert.Contains("_handleState.activeBorrows -= 1", baseSwift);
 
         string workerSwift = swiftFiles["Objects/Worker.swift"];
+        Assert.Contains("public final class Worker: BaseHandle, DotSwiftDisposable", workerSwift);
         Assert.Contains("_handleState.activeBorrows > 0", workerSwift);
         Assert.Contains("_handleState.deferredDispose =", workerSwift);
         Assert.Contains("defer { __selfLease.release() }", workerSwift);
@@ -482,7 +501,7 @@ public sealed class StatefulObjectAndPolymorphismTests
             using System.Collections.Generic;
             using DotSwift.Attributes;
 
-            [assembly: SwiftObject(typeof(Stress.Worker), DisposeOnDeinit = true)]
+            [assembly: SwiftObject(typeof(Stress.Worker))]
             [assembly: SwiftProtocol(typeof(Stress.IWorkerFactory))]
 
             namespace Stress;
@@ -1012,5 +1031,292 @@ public sealed class StatefulObjectAndPolymorphismTests
             swiftFiles,
             cShim,
             mainSwift);
+    }
+
+    [Fact]
+    public void Runtime_DotSwiftObjectHandle_ReleaseDoesNotDisposeTarget()
+    {
+        var tracker = new DisposableTracker();
+        nint h1 = DotSwift.Runtime.DotSwiftObjectHandle.Alloc(tracker);
+        nint h2 = DotSwift.Runtime.DotSwiftObjectHandle.Alloc(tracker);
+        nint h3 = DotSwift.Runtime.DotSwiftObjectHandle.Alloc(tracker);
+
+        DotSwift.Runtime.DotSwiftObjectHandle.Release(h1);
+        Assert.Equal(0, tracker.DisposeCount);
+        Assert.Same(tracker, DotSwift.Runtime.DotSwiftObjectHandle.GetTarget(h2, nameof(DisposableTracker)));
+
+        DotSwift.Runtime.DotSwiftObjectHandle.Release(h2);
+        Assert.Equal(0, tracker.DisposeCount);
+        Assert.Same(tracker, DotSwift.Runtime.DotSwiftObjectHandle.GetTarget(h3, nameof(DisposableTracker)));
+
+        DotSwift.Runtime.DotSwiftObjectHandle.DisposeAndRelease(h3);
+        Assert.Equal(1, tracker.DisposeCount);
+    }
+
+    [Fact]
+    public void Runtime_DisposableUseHelper_SyncAsyncErrorHandlingAndDeinitNonDisposal()
+    {
+        string source = """
+            using System;
+            using System.Threading.Tasks;
+            using DotSwift.Attributes;
+
+            [assembly: SwiftObject(typeof(UseDemo.IScopedSession))]
+            [assembly: SwiftObject(typeof(UseDemo.Session))]
+
+            namespace UseDemo;
+
+            public interface IScopedSession : IDisposable
+            {
+                int Compute(int x);
+            }
+
+            public sealed class Session : IScopedSession
+            {
+                public Session(int mode) { }
+                public int Compute(int x) => x * 2;
+                public Task<int> ComputeAsync(int x) => Task.FromResult(x * 3);
+                public void Dispose() { }
+            }
+            """;
+
+        var (diagnostics, _, manifestCs, outputCompilation) = GeneratorTestHarness.RunGeneratorWithCompilation(source);
+        GeneratorTestHarness.AssertNoErrors(diagnostics, outputCompilation);
+
+        var manifest = GeneratorTestHarness.ParseManifest(manifestCs);
+        var swiftFiles = SwiftCodeGenerator.GenerateSwiftFiles("CUseDemoMod", manifest);
+        var session = manifest.Objects.Single(o => o.Name == "Session");
+        var iSession = manifest.Objects.Single(o => o.Name == "ScopedSession");
+
+        string ctorEp = session.Constructors.Single().EntryPoint;
+        string computeAsyncEp = session.InstanceMethods.Single(m => m.SwiftMethodName == "compute" && m.IsAsync).EntryPoint;
+        string releaseEp = session.ReleaseEntryPoint;
+        string disposeEp = session.DisposeEntryPoint!;
+        string ifaceComputeEp = iSession.InstanceMethods.Single(m => m.SwiftMethodName == "compute").EntryPoint;
+        string ifaceReleaseEp = iSession.ReleaseEntryPoint;
+        string ifaceDisposeEp = iSession.DisposeEntryPoint!;
+        string ifaceRuntimeTypeEp = iSession.RuntimeTypeEntryPoint!;
+        string freeBufEp = manifest.FreeBufferEntryPoint;
+        string bufType = $"{manifest.SymbolPrefix}_buffer";
+
+        string cShim = $$"""
+            #include <stdint.h>
+            #include <stdlib.h>
+            #include <string.h>
+            #include <stdatomic.h>
+            #include "CUseDemoMod.h"
+
+            #define MAX_HANDLES 64
+            static atomic_int g_next_id = 1;
+            static atomic_int g_mode[MAX_HANDLES];
+            static atomic_int g_dispose_count[MAX_HANDLES];
+            static atomic_int g_release_count[MAX_HANDLES];
+
+            static {{bufType}} make_error_buffer(const char* type_name, const char* msg) {
+                int32_t tlen = (int32_t)strlen(type_name);
+                int32_t mlen = (int32_t)strlen(msg);
+                int32_t total = 4 + tlen + 4 + mlen + 4;
+                uint8_t* data = (uint8_t*)malloc((size_t)total);
+                int32_t pos = 0;
+                memcpy(data + pos, &tlen, 4); pos += 4;
+                memcpy(data + pos, type_name, (size_t)tlen); pos += tlen;
+                memcpy(data + pos, &mlen, 4); pos += 4;
+                memcpy(data + pos, msg, (size_t)mlen); pos += mlen;
+                int32_t slen = 0;
+                memcpy(data + pos, &slen, 4);
+                {{bufType}} b;
+                b.data = data;
+                b.length = total;
+                return b;
+            }
+
+            void {{freeBufEp}}({{bufType}} buf) {
+                if (buf.data) free(buf.data);
+            }
+
+            void* {{ctorEp}}(int32_t mode, {{bufType}}* out_error) {
+                (void)out_error;
+                int32_t id = atomic_fetch_add(&g_next_id, 1);
+                atomic_store(&g_mode[id], mode);
+                atomic_store(&g_dispose_count[id], 0);
+                atomic_store(&g_release_count[id], 0);
+                return (void*)(intptr_t)id;
+            }
+
+            void {{computeAsyncEp}}(void* self_handle, int32_t x, void* ctx, {{manifest.SymbolPrefix}}_async_callback callback) {
+                (void)self_handle;
+                uint8_t* data = (uint8_t*)malloc(4);
+                int32_t result = x * 3;
+                memcpy(data, &result, 4);
+                {{bufType}} payload;
+                payload.data = data;
+                payload.length = 4;
+                callback(ctx, 0, payload);
+            }
+
+            void {{releaseEp}}(void* handle) {
+                int32_t id = (int32_t)(intptr_t)handle;
+                if (id > 0 && id < MAX_HANDLES) {
+                    atomic_fetch_add(&g_release_count[id], 1);
+                }
+            }
+
+            void {{disposeEp}}(void* handle, {{bufType}}* out_error) {
+                int32_t id = (int32_t)(intptr_t)handle;
+                if (id > 0 && id < MAX_HANDLES) {
+                    atomic_fetch_add(&g_dispose_count[id], 1);
+                    if (atomic_load(&g_mode[id]) == 1 && out_error) {
+                        *out_error = make_error_buffer("System.IO.IOException", "Dispose failed");
+                    }
+                }
+            }
+
+            int32_t {{ifaceComputeEp}}(void* self_handle, int32_t x, {{bufType}}* out_error) {
+                (void)self_handle;
+                (void)out_error;
+                return x * 2;
+            }
+
+            void {{ifaceReleaseEp}}(void* handle) {
+                {{releaseEp}}(handle);
+            }
+
+            void {{ifaceDisposeEp}}(void* handle, {{bufType}}* out_error) {
+                {{disposeEp}}(handle, out_error);
+            }
+
+            int32_t {{ifaceRuntimeTypeEp}}(void* handle) {
+                (void)handle;
+                return 0;
+            }
+
+            int32_t test_dispose_count(int32_t id) { return atomic_load(&g_dispose_count[id]); }
+            int32_t test_release_count(int32_t id) { return atomic_load(&g_release_count[id]); }
+            """;
+
+        string mainSwift = """
+            import Foundation
+
+            @_silgen_name("test_dispose_count") func testDisposeCount(_ id: Int32) -> Int32
+            @_silgen_name("test_release_count") func testReleaseCount(_ id: Int32) -> Int32
+
+            enum BodyError: Error, Equatable {
+                case boom
+            }
+
+            func fail(_ msg: String) -> Never {
+                fputs("FAIL: \(msg)\n", stderr)
+                exit(1)
+            }
+
+            @MainActor
+            final class MainActorConsumer {
+                var captured: Int32 = 0
+                func run(_ session: Session) async throws {
+                    self.captured = try await session.use { s in
+                        await Task.yield()
+                        return try await s.compute(x: 7)
+                    }
+                }
+            }
+
+            func runAllTests() async throws {
+                // 1. deinit releases handle without calling dispose()
+                do {
+                    _ = try Session(mode: 0)
+                }
+                if testReleaseCount(1) != 1 || testDisposeCount(1) != 0 {
+                    fail("Expected deinit release=1 dispose=0, got release=\(testReleaseCount(1)) dispose=\(testDisposeCount(1))")
+                }
+
+                // 2. Sync use(_:) returns value and calls dispose() exactly once
+                let val = try Session(mode: 0).use { s in
+                    try s.compute(x: 21)
+                }
+                if val != 42 || testDisposeCount(2) != 1 || testReleaseCount(2) != 0 {
+                    fail("Sync use failed: val=\(val) dispose=\(testDisposeCount(2)) release=\(testReleaseCount(2))")
+                }
+
+                // 3. Sync use(_:) calls dispose() when body throws and preserves body error even if dispose() also throws
+                do {
+                    try Session(mode: 1).use { _ in
+                        throw BodyError.boom
+                    }
+                    fail("Expected BodyError.boom")
+                } catch BodyError.boom {
+                    // expected primary error preserved
+                } catch {
+                    fail("Expected BodyError.boom, got \(error)")
+                }
+                if testDisposeCount(3) != 1 {
+                    fail("Expected dispose count 1 after throwing body, got \(testDisposeCount(3))")
+                }
+
+                // 4. Sync use(_:) propagates dispose() error when body succeeds
+                do {
+                    _ = try Session(mode: 1).use { s in
+                        try s.compute(x: 5)
+                    }
+                    fail("Expected dispose error to propagate")
+                } catch let err as DotSwiftError where err.typeName == "System.IO.IOException" {
+                    // expected
+                } catch {
+                    fail("Unexpected error from failing dispose: \(error)")
+                }
+                if testDisposeCount(4) != 1 {
+                    fail("Expected dispose count 1 on failing dispose, got \(testDisposeCount(4))")
+                }
+
+                // 5. Manual dispose() inside use(_:) stays idempotent (dispose count == 1)
+                try Session(mode: 0).use { s in
+                    _ = try s.compute(x: 3)
+                    try s.dispose()
+                }
+                if testDisposeCount(5) != 1 {
+                    fail("Expected idempotent dispose count 1, got \(testDisposeCount(5))")
+                }
+
+                // 6. Async use(_:) works on @MainActor and disposes on completion
+                let vm = await MainActorConsumer()
+                try await vm.run(try Session(mode: 0))
+                let captured = await vm.captured
+                if captured != 21 || testDisposeCount(6) != 1 {
+                    fail("Async @MainActor use failed: captured=\(captured) dispose=\(testDisposeCount(6))")
+                }
+
+                // 7. Protocol existential (any ScopedSession) supports use(_:)
+                let existential: any ScopedSession = try Session(mode: 0)
+                let ifaceResult = try existential.use { s in
+                    try s.compute(x: 11)
+                }
+                if ifaceResult != 22 || testDisposeCount(7) != 1 {
+                    fail("Existential use failed: result=\(ifaceResult) dispose=\(testDisposeCount(7))")
+                }
+            }
+
+            Task {
+                do {
+                    try await runAllTests()
+                    print("ALL_USE_TESTS_PASSED")
+                    exit(0)
+                } catch {
+                    fail("Unexpected error: \(error)")
+                }
+            }
+            dispatchMain()
+            """;
+
+        GeneratorTestHarness.AssertSwiftRuntimeExecution(
+            "CUseDemoMod",
+            manifest,
+            swiftFiles,
+            cShim,
+            mainSwift);
+    }
+
+    private sealed class DisposableTracker : IDisposable
+    {
+        public int DisposeCount { get; private set; }
+        public void Dispose() => DisposeCount++;
     }
 }

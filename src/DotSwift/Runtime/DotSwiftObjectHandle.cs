@@ -95,38 +95,15 @@ public static class DotSwiftObjectHandle
     }
 
     /// <summary>
-    /// Releases the <see cref="GCHandle"/> from Swift <c>deinit</c>.
-    /// When <paramref name="dispose"/> is <see langword="true"/> and the target implements <see cref="IDisposable"/>,
-    /// invokes <see cref="IDisposable.Dispose"/> safely without letting exceptions escape <c>deinit</c>.
+    /// Frees the <see cref="GCHandle"/> from Swift <c>deinit</c> without invoking <see cref="IDisposable.Dispose"/>.
     /// Does nothing if <paramref name="handle"/> is zero.
     /// </summary>
     /// <param name="handle">The opaque pointer to the <see cref="GCHandle"/> to release.</param>
-    /// <param name="dispose">
-    /// <see langword="true"/> to invoke <see cref="IDisposable.Dispose"/> before freeing the handle;
-    /// otherwise, <see langword="false"/>.
-    /// </param>
-    public static void Release(nint handle, bool dispose)
+    public static void Release(nint handle)
     {
         if (handle == 0) return;
 
         var gcHandle = GCHandle.FromIntPtr(handle);
-        try
-        {
-            if (dispose && gcHandle.Target is IDisposable disposable)
-            {
-                try
-                {
-                    disposable.Dispose();
-                }
-                catch
-                {
-                    // Swift deinit cannot throw.
-                }
-            }
-        }
-        finally
-        {
-            gcHandle.Free();
-        }
+        gcHandle.Free();
     }
 }

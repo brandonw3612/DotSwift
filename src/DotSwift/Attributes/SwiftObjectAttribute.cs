@@ -36,13 +36,4 @@ public sealed class SwiftObjectAttribute(Type targetType) : Attribute
     /// Gets or sets an optional deny-list of member names (methods and properties) to exclude from export.
     /// </summary>
     public string[]? Exclude { get; set; }
-
-    /// <summary>
-    /// Gets or sets a value indicating whether Swift <c>deinit</c> automatically invokes
-    /// <see cref="IDisposable.Dispose"/> before freeing the <see cref="System.Runtime.InteropServices.GCHandle"/>
-    /// when the target implements <see cref="IDisposable"/>.
-    /// Defaults to <see langword="true"/>; set to <see langword="false"/> for shared or singleton instances
-    /// whose lifetime should outlive individual Swift handle references.
-    /// </summary>
-    public bool DisposeOnDeinit { get; set; } = true;
 }

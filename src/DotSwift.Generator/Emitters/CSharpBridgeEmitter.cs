@@ -237,12 +237,12 @@ internal static class CSharpBridgeEmitter
         Dictionary<string, string> callbackProxyNamesByFullName,
         ref int tempId)
     {
-        // Release (called by Swift deinit)
+        // Release (called by Swift deinit — frees the GCHandle without calling IDisposable.Dispose)
         sb.AppendLine();
         sb.AppendLine($"    [UnmanagedCallersOnly(EntryPoint = \"{exportedObject.ReleaseEntryPoint}\")]");
         sb.AppendLine($"    public static void __ObjRelease_{objectIndex}(nint handle)");
         sb.AppendLine("    {");
-        sb.AppendLine($"        global::DotSwift.Runtime.DotSwiftObjectHandle.Release(handle, dispose: {(exportedObject.DisposeOnDeinit ? "true" : "false")});");
+        sb.AppendLine("        global::DotSwift.Runtime.DotSwiftObjectHandle.Release(handle);");
         sb.AppendLine("    }");
 
         // Explicit Dispose (when IDisposable)

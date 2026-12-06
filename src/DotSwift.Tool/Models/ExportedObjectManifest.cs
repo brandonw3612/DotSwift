@@ -39,10 +39,6 @@ public sealed class ExportedObjectManifest
     [JsonPropertyName("isDisposable")]
     public bool IsDisposable { get; set; }
 
-    /// <summary>Gets or sets a value indicating whether Swift <c>deinit</c> disposes the managed target before freeing its handle.</summary>
-    [JsonPropertyName("disposeOnDeinit")]
-    public bool DisposeOnDeinit { get; set; } = true;
-
     /// <summary>Gets or sets the C ABI entry point invoked by Swift <c>deinit</c> to release the handle.</summary>
     [JsonPropertyName("releaseEntryPoint")]
     public string ReleaseEntryPoint { get; set; } = string.Empty;

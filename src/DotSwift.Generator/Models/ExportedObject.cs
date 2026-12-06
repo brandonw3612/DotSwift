@@ -32,9 +32,6 @@ internal sealed record ExportedObject
     /// <summary>Gets a value indicating whether the .NET type implements <see cref="System.IDisposable"/>.</summary>
     public bool IsDisposable { get; }
 
-    /// <summary>Gets a value indicating whether Swift <c>deinit</c> should dispose the target before freeing its <c>GCHandle</c>.</summary>
-    public bool DisposeOnDeinit { get; }
-
     /// <summary>Gets the C ABI entry point invoked by Swift <c>deinit</c> to release the handle.</summary>
     public string ReleaseEntryPoint { get; }
 
@@ -81,7 +78,6 @@ internal sealed record ExportedObject
         bool baseIsDisposable,
         EquatableArray<string> implementedProtocols,
         bool isDisposable,
-        bool disposeOnDeinit,
         string releaseEntryPoint,
         string? disposeEntryPoint,
         string? runtimeTypeEntryPoint,
@@ -103,7 +99,6 @@ internal sealed record ExportedObject
         BaseIsDisposable = baseIsDisposable;
         ImplementedProtocols = implementedProtocols;
         IsDisposable = isDisposable;
-        DisposeOnDeinit = disposeOnDeinit;
         ReleaseEntryPoint = releaseEntryPoint;
         DisposeEntryPoint = disposeEntryPoint;
         RuntimeTypeEntryPoint = runtimeTypeEntryPoint;

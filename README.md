@@ -173,7 +173,7 @@ Export existing .NET types without modifying your business libraries (`using Dot
 | Attribute | Target | Options | Purpose |
 | --- | --- | --- | --- |
 | `[SwiftStatic(typeof(T))]` | Assembly, Class | `Name`, `Include`, `Exclude` | Exports public static methods of `T` as a Swift enum namespace. |
-| `[SwiftObject(typeof(T))]` | Assembly, Class | `Name`, `Include`, `Exclude`, `DisposeOnDeinit` | Exports a class, abstract class, or interface as a stateful Swift reference type backed by a `GCHandle`. |
+| `[SwiftObject(typeof(T))]` | Assembly, Class | `Name`, `Include`, `Exclude` | Exports a class, abstract class, or interface as a stateful Swift reference type backed by a `GCHandle`. |
 | `[SwiftProtocol(typeof(T))]` | Assembly, Class, Interface | `Name` | Exports a .NET interface as a reverse Swift `protocol` that Swift `class`, `actor`, or `struct` types can implement and pass back into .NET (also supports parameterless `[SwiftProtocol]` directly on an interface). |
 | `[SwiftUnion(typeof(TBase), typeof(V1), ...)]` | Assembly, Class, Interface | `Name` | Exports a closed polymorphic DTO hierarchy as a Swift associated-value `enum`. |
 | `[SwiftExport]` | `public static` Class or Method | `Name`, `EntryPoint`, `NoThrow` | Directly exports a static class or individual static method from the Bridge project. |
@@ -230,7 +230,7 @@ Non-invasively expose stateful .NET classes, abstract base classes, and interfac
 - **Abstract classes and base classes** preserve Swift class inheritance; concrete leaf classes are emitted as `final class`.
 - **Polymorphic runtime wrapping**: objects returned as a base class or protocol are inspected on the .NET side and wrapped as their most-derived exported Swift subclass, so Swift `as?` downcasting works out of the box.
 - **Full member support**: public constructors (`init(...) throws`), readable/writable properties (throwing getters/setters), instance methods, static factory methods, and async/streaming members.
-- **Lifecycle & RAII**: `IDisposable` objects expose an explicit throwing `dispose()` method, and `DisposeOnDeinit` (default `true`) controls whether Swift `deinit` automatically disposes the underlying .NET object before freeing its `GCHandle`.
+- **Lifecycle & Deterministic Disposal**: Swift `deinit` only frees the .NET `GCHandle` and never automatically calls `IDisposable.Dispose()` (avoiding premature disposal of shared, callback-passed, or .NET-retained instances). `IDisposable` types conform to `DotSwiftDisposable`, exposing both an explicit throwing `dispose()` method and C# `using`-style `use(_:)` helpers (sync & async).
 
 ---
 
