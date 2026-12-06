@@ -8,11 +8,11 @@
     <PackageTags>swift;swiftui;nativeaot;interop;source-generator;xcframework;macos;ios;dotnet</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageIcon Condition="Exists('..\..\assets\icon.png')">icon.png</PackageIcon>
-    <PackageReleaseNotes>0.2.0: Added Swift callbacks (sync/async Action, Func, custom delegates) and reverse [SwiftProtocol] interfaces, automatic bundling and runtime resolution of extra native dylibs as XCFrameworks, PublishAot validation diagnostics (DSW100/DSW101) with normalized generated paths, and Apache 2.0 LICENSE alignment.</PackageReleaseNotes>
+    <PackageReleaseNotes>0.3.0: Breaking: bridged IAsyncEnumerable&lt;T&gt; as pull-based DotSwiftAsyncStream&lt;T&gt; with lossless demand-driven backpressure and repeated iteration; stopped calling IDisposable.Dispose() in Swift deinit and added DotSwiftDisposable.use(_:) (sync/async). Added C# static and instance event exports as Swift AsyncThrowingStream with configurable BufferingPolicy. Fixed concurrent dispose and sync callback handle safety via reference-counted borrows, emitted Swift OptionSet for [Flags] enums and unknown(RawValue) for regular enums, switched to length-prefixed UTF-8 strings with NullReferenceException on non-nullable nulls, percent-encoded absolute URIs with DotSwiftError on invalid URLs, and escaped '/' in manifest JSON.</PackageReleaseNotes>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
-    <NoWarn>$(NoWarn);NU5128;CS1591</NoWarn>
+    <NoWarn>$(NoWarn);NU5128</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>

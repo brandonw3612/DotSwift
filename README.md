@@ -6,6 +6,7 @@
   <a href="https://github.com/brandonw3612/DotSwift/blob/main/LICENSE">
     <img alt="GitHub" src="https://img.shields.io/github/license/brandonw3612/DotSwift">
   </a>
+  &nbsp;
   <a href="https://www.nuget.org/packages/DotSwift">
     <img alt="NuGet Package" src="https://img.shields.io/nuget/v/DotSwift">
   </a>
@@ -94,7 +95,7 @@ dotnet add MyApp.Bridge package DotSwift
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="DotSwift" Version="0.2.0" />
+    <PackageReference Include="DotSwift" Version="0.3.0" />
     <ProjectReference Include="..\MyApp.Core\MyApp.Core.csproj" />
   </ItemGroup>
 </Project>
