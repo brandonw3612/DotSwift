@@ -156,11 +156,7 @@ jobs:
               ("feat", "Features"),
               ("fix", "Bug Fixes"),
               ("perf", "Performance"),
-              ("refactor", "Refactoring"),
-              ("docs", "Documentation"),
-              ("test", "Tests"),
-              ("build_ci", "Build & CI"),
-              ("chore", "Chores"),
+              ("revert", "Reverts"),
               ("other", "Other Changes"),
           ]
           grouped = {key: [] for key, _ in sections}
@@ -169,12 +165,16 @@ jobs:
               "feat": "feat",
               "fix": "fix",
               "perf": "perf",
-              "refactor": "refactor",
-              "docs": "docs",
-              "test": "test",
-              "build": "build_ci",
-              "ci": "build_ci",
-              "chore": "chore",
+              "revert": "revert",
+          }
+          excluded_types = {
+              "docs",
+              "style",
+              "refactor",
+              "test",
+              "build",
+              "ci",
+              "chore",
           }
           pattern = re.compile(r"^([a-zA-Z]+)(?:\(([^)]+)\))?(!)?:\s*(.+)$")
 
@@ -191,6 +191,8 @@ jobs:
                   prefix = f"**{scope}:** " if scope else ""
                   if breaking:
                       grouped["breaking"].append(f"- {prefix}{desc} ({commit_link})")
+                  elif commit_type_lower in excluded_types:
+                      continue
                   elif commit_type_lower in type_map:
                       grouped[type_map[commit_type_lower]].append(f"- {prefix}{desc} ({commit_link})")
                   else:
@@ -209,7 +211,7 @@ jobs:
                   lines.append("")
 
           if not has_entries:
-              lines.append("_No commits found in this release._")
+              lines.append("_No user-facing changes in this release._")
               lines.append("")
 
           if prev_tag:
