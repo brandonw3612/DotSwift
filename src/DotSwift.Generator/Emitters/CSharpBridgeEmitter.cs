@@ -13,7 +13,7 @@ internal static class CSharpBridgeEmitter
     /// <summary>
     /// Emits the complete generated C# bridge source file for <paramref name="module"/>.
     /// </summary>
-    /// <param name="module">The exported module IR describing all enums, DTOs, unions, objects, and methods.</param>
+    /// <param name="module">The exported module IR describing all enums, DTOs, unions, objects, callback interfaces, methods, and events.</param>
     /// <returns>The generated C# source code.</returns>
     public static string Emit(ExportedModule module)
     {
@@ -90,8 +90,8 @@ internal static class CSharpBridgeEmitter
 
     /// <summary>
     /// Emits the module initializer that registers <c>DotSwiftNativeLibraryResolver</c>, module-scoped native memory
-    /// deallocators, exception serialization, cancellation bridge entry points, and unmanaged async/stream callback
-    /// dispatch helpers.
+    /// allocators/deallocators, exception serialization, cancellation bridge entry points, pull-stream runtime entry points,
+    /// event channel helpers, and unmanaged async/event callback dispatch helpers.
     /// </summary>
     /// <param name="sb">The destination C# source builder.</param>
     /// <param name="module">The exported module IR.</param>
@@ -238,13 +238,15 @@ internal static class CSharpBridgeEmitter
 
     /// <summary>
     /// Emits all C ABI entry points for a single stateful object or protocol: handle release, optional disposal,
-    /// runtime subtype tag lookup, constructors, property getters/setters, instance methods, and static methods.
+    /// runtime subtype tag lookup, constructors, property getters/setters, instance/static methods, and instance/static events.
     /// </summary>
     /// <param name="sb">The destination C# source builder.</param>
     /// <param name="exportedObject">The stateful object descriptor.</param>
     /// <param name="objectIndex">Zero-based index of <paramref name="exportedObject"/> used to generate unique method names.</param>
     /// <param name="exportIndex">Monotonically increasing counter for exported method names.</param>
+    /// <param name="eventIndex">Monotonically increasing counter for exported event names.</param>
     /// <param name="codecIdsByFullName">Map from DTO/union full names to codec identifiers.</param>
+    /// <param name="callbackProxyNamesByFullName">Map from reverse callback interface full names to generated proxy class names.</param>
     /// <param name="tempId">Counter for unique temporary variable names.</param>
     private static void EmitObjectExports(
         StringBuilder sb,
@@ -343,6 +345,16 @@ internal static class CSharpBridgeEmitter
         }
     }
 
+    /// <summary>
+    /// Emits the C ABI subscription entry point, channel-backed async reader, and payload serializer
+    /// for a static or instance exported C# event.
+    /// </summary>
+    /// <param name="sb">The destination C# source builder.</param>
+    /// <param name="exportedEvent">The exported event descriptor.</param>
+    /// <param name="eventIndex">Unique numeric suffix for generated event helper names.</param>
+    /// <param name="instanceOwnerType">Fully qualified owner type for instance events, or <see langword="null"/> for static events.</param>
+    /// <param name="codecIdsByFullName">Map from DTO/union full names to codec identifiers.</param>
+    /// <param name="tempId">Counter for unique temporary variable names.</param>
     private static void EmitEvent(
         StringBuilder sb,
         ExportedEvent exportedEvent,
@@ -501,6 +513,11 @@ internal static class CSharpBridgeEmitter
         }
     }
 
+    /// <summary>
+    /// Builds the C# event handler lambda expression that forwards raised event arguments into <c>__channel</c>.
+    /// </summary>
+    /// <param name="exportedEvent">The exported event descriptor.</param>
+    /// <returns>The C# lambda expression string.</returns>
     private static string BuildEventHandlerLambda(ExportedEvent exportedEvent)
     {
         bool needsExplicitTypes = exportedEvent.PayloadParameters.Any(p => p.IsInParameter);
@@ -548,6 +565,7 @@ internal static class CSharpBridgeEmitter
     /// <param name="exportIndex">Unique numeric suffix for the generated C# method name.</param>
     /// <param name="instanceOwnerType">Fully qualified owner type for instance methods, or <see langword="null"/> for static methods.</param>
     /// <param name="codecIdsByFullName">Map from DTO/union full names to codec identifiers.</param>
+    /// <param name="callbackProxyNamesByFullName">Map from reverse callback interface full names to generated proxy class names.</param>
     /// <param name="tempId">Counter for unique temporary variable names.</param>
     private static void EmitMethodOrAsync(
         StringBuilder sb,
@@ -572,6 +590,17 @@ internal static class CSharpBridgeEmitter
         }
     }
 
+    /// <summary>
+    /// Emits the C ABI factory entry point and item wire serializer for an <c>IAsyncEnumerable&lt;T&gt;</c> method
+    /// backed by <c>DotSwiftPullStream</c>.
+    /// </summary>
+    /// <param name="sb">The destination C# source builder.</param>
+    /// <param name="method">The streaming method descriptor.</param>
+    /// <param name="exportIndex">Unique numeric suffix for generated helper names.</param>
+    /// <param name="instanceOwnerType">Fully qualified owner type for instance methods, or <see langword="null"/> for static methods.</param>
+    /// <param name="codecIdsByFullName">Map from DTO/union full names to codec identifiers.</param>
+    /// <param name="callbackProxyNamesByFullName">Map from reverse callback interface full names to generated proxy class names.</param>
+    /// <param name="tempId">Counter for unique temporary variable names.</param>
     private static void EmitStreamMethod(
         StringBuilder sb,
         ExportedMethod method,
@@ -650,6 +679,7 @@ internal static class CSharpBridgeEmitter
     /// <param name="exportIndex">Unique numeric suffix for generated helper names.</param>
     /// <param name="instanceOwnerType">Fully qualified owner type for instance methods, or <see langword="null"/> for static methods.</param>
     /// <param name="codecIdsByFullName">Map from DTO/union full names to codec identifiers.</param>
+    /// <param name="callbackProxyNamesByFullName">Map from reverse callback interface full names to generated proxy class names.</param>
     /// <param name="tempId">Counter for unique temporary variable names.</param>
     private static void EmitAsyncMethod(
         StringBuilder sb,
@@ -710,16 +740,17 @@ internal static class CSharpBridgeEmitter
     }
 
     /// <summary>
-    /// Emits the <c>[UnmanagedCallersOnly]</c> entry point shared by async and streaming methods,
+    /// Emits the <c>[UnmanagedCallersOnly]</c> entry point for an asynchronous callback-driven method,
     /// synchronously decoding all incoming Swift pointers before starting the fire-and-forget managed task runner.
     /// </summary>
     /// <param name="sb">The destination C# source builder.</param>
-    /// <param name="method">The async or streaming method descriptor.</param>
+    /// <param name="method">The async method descriptor.</param>
     /// <param name="exportIndex">Unique numeric suffix for the entry-point method name.</param>
     /// <param name="instanceOwnerType">Fully qualified owner type for instance methods, or <see langword="null"/> for static methods.</param>
     /// <param name="runnerName">Name of the managed async runner method to start.</param>
     /// <param name="errorReporterName">Name of the callback error reporting helper invoked if synchronous decoding throws.</param>
     /// <param name="codecIdsByFullName">Map from DTO/union full names to codec identifiers.</param>
+    /// <param name="callbackProxyNamesByFullName">Map from reverse callback interface full names to generated proxy class names.</param>
     /// <param name="tempId">Counter for unique temporary variable names.</param>
     private static void EmitCallbackMethodEntryPoint(
         StringBuilder sb,
@@ -785,10 +816,11 @@ internal static class CSharpBridgeEmitter
 
     /// <summary>
     /// Builds the managed parameter declaration list and call-forwarding argument expressions
-    /// (preserving <c>in</c> modifiers) for an async or stream runner method.
+    /// (preserving <c>in</c> modifiers) for an async runner method.
     /// </summary>
     /// <param name="method">The exported method descriptor.</param>
     /// <param name="instanceOwnerType">Fully qualified owner type for instance methods, or <see langword="null"/> for static methods.</param>
+    /// <param name="includeStreamCancellationToken">Whether to append an extra <c>CancellationToken __streamCt</c> parameter.</param>
     /// <returns>A tuple containing the managed runner parameter declarations and call-site argument expressions.</returns>
     private static (List<string> ManagedParams, List<string> ForwardArgs) BuildManagedRunnerSignature(
         ExportedMethod method,
@@ -821,7 +853,7 @@ internal static class CSharpBridgeEmitter
     }
 
     /// <summary>
-    /// Emits a non-async helper method that serializes a single async result or stream item into a
+    /// Emits a non-async helper method that serializes a single async result or event item into a
     /// <c>DotSwiftWireWriter</c> (avoiding <c>ref struct</c> locals inside async state machines)
     /// and delivers the detached <c>DotSwiftBuffer</c> to the Swift callback.
     /// </summary>
@@ -863,6 +895,7 @@ internal static class CSharpBridgeEmitter
     /// <param name="exportIndex">Unique numeric suffix for the generated C# method name.</param>
     /// <param name="instanceOwnerType">Fully qualified owner type for instance methods, or <see langword="null"/> for static methods.</param>
     /// <param name="codecIdsByFullName">Map from DTO/union full names to codec identifiers.</param>
+    /// <param name="callbackProxyNamesByFullName">Map from reverse callback interface full names to generated proxy class names.</param>
     /// <param name="tempId">Counter for unique temporary variable names.</param>
     private static void EmitSyncMethod(
         StringBuilder sb,
@@ -917,6 +950,7 @@ internal static class CSharpBridgeEmitter
     /// <param name="objectIndex">Zero-based index of the owning object.</param>
     /// <param name="constructorIndex">Zero-based index of the constructor overload.</param>
     /// <param name="codecIdsByFullName">Map from DTO/union full names to codec identifiers.</param>
+    /// <param name="callbackProxyNamesByFullName">Map from reverse callback interface full names to generated proxy class names.</param>
     /// <param name="tempId">Counter for unique temporary variable names.</param>
     private static void EmitObjectConstructor(
         StringBuilder sb,
@@ -994,6 +1028,7 @@ internal static class CSharpBridgeEmitter
     /// <param name="objectIndex">Zero-based index of the owning object.</param>
     /// <param name="propertyIndex">Zero-based index of the property.</param>
     /// <param name="codecIdsByFullName">Map from DTO/union full names to codec identifiers.</param>
+    /// <param name="callbackProxyNamesByFullName">Map from reverse callback interface full names to generated proxy class names.</param>
     /// <param name="tempId">Counter for unique temporary variable names.</param>
     private static void EmitObjectPropertySetter(
         StringBuilder sb,
@@ -1033,7 +1068,7 @@ internal static class CSharpBridgeEmitter
 
     /// <summary>
     /// Builds the blittable C ABI parameter list for an <c>[UnmanagedCallersOnly]</c> signature,
-    /// expanding wire-serialized parameters into <c>(byte* __name_data, int __name_len)</c> pairs
+    /// expanding wire-serialized and <c>string</c> parameters into <c>(byte* __name_data, int __name_len)</c> pairs
     /// and omitting <see cref="SwiftTypeKind.CancellationToken"/> parameters (handled separately).
     /// </summary>
     /// <param name="parameters">The exported parameter list.</param>
@@ -1078,6 +1113,7 @@ internal static class CSharpBridgeEmitter
     /// <param name="supportsCancellationHandle">Whether <c>__cancelHandle</c> is in scope for bridging <c>CancellationToken</c>.</param>
     /// <param name="forwardInModifiers">Whether to prefix <c>in</c> on argument expressions for read-only reference parameters.</param>
     /// <param name="codecIdsByFullName">Map from DTO/union full names to codec identifiers.</param>
+    /// <param name="callbackProxyNamesByFullName">Map from reverse callback interface full names to generated proxy class names.</param>
     /// <param name="tempId">Counter for unique temporary variable names.</param>
     /// <returns>An array of C# argument expressions aligned with <paramref name="parameters"/>.</returns>
     private static string[] EmitDecodeParameters(

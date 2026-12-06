@@ -41,6 +41,7 @@ internal sealed record ExportedEnum
     /// <param name="members">The enum constant members.</param>
     /// <param name="docComment">Optional XML doc summary.</param>
     /// <param name="direction">The ABI data-flow direction(s).</param>
+    /// <param name="isFlags">Whether the enum is decorated with <see cref="System.FlagsAttribute"/>.</param>
     public ExportedEnum(
         string cSharpFullName,
         string swiftName,

@@ -8,7 +8,7 @@ public sealed class SwiftExportAttribute : Attribute
 {
     /// <summary>
     /// Gets or sets an optional custom name used in the generated Swift API.
-    /// Defaults to a Swift-idiomatic <c>lowerCamelCase</c> name for methods, or the C# type name for classes.
+    /// Defaults to a Swift-idiomatic <c>lowerCamelCase</c> name for methods and events, or the C# type name for classes.
     /// </summary>
     public string? Name { get; set; }
 
@@ -21,7 +21,7 @@ public sealed class SwiftExportAttribute : Attribute
     /// <summary>
     /// Gets or sets a value indicating whether to generate a non-throwing Swift function for a synchronous method
     /// (no <c>try</c> required, convenient inside SwiftUI <c>ViewBuilder</c> expressions).
-    /// Ignored for async/streaming methods, instance methods, and methods accepting stateful object handles.
+    /// Ignored for async/streaming methods, events, instance methods, and methods accepting stateful object handles.
     /// If a .NET exception occurs at runtime, Swift traps with a descriptive <c>fatalError</c>.
     /// </summary>
     public bool NoThrow { get; set; }

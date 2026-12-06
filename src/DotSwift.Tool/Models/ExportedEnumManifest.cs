@@ -3,7 +3,8 @@ using System.Text.Json.Serialization;
 namespace DotSwift.Tool.Models;
 
 /// <summary>
-/// Manifest descriptor of an exported enum to be emitted as a raw-value Swift <c>enum</c>.
+/// Manifest descriptor of an exported enum to be emitted as an open <c>RawRepresentable</c> Swift <c>enum</c>
+/// or a Swift <c>OptionSet</c> struct (when <see cref="IsFlags"/> is <see langword="true"/>).
 /// </summary>
 public sealed class ExportedEnumManifest
 {

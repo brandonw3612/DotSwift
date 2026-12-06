@@ -411,6 +411,16 @@ public static unsafe class DotSwiftCallbackRuntime
     /// inside Swift's borrow scope before Swift releases any borrowed object handles, and throwing
     /// <see cref="DotSwiftException"/> or <see cref="OperationCanceledException"/> if the Swift closure throws.
     /// </summary>
+    /// <typeparam name="T">The decoded .NET return type.</typeparam>
+    /// <param name="handle">The managed handle retaining the Swift callback box.</param>
+    /// <param name="invokePtr">The Swift <c>@convention(c)</c> synchronous invocation trampoline pointer.</param>
+    /// <param name="argsData">Pointer to the serialized wire argument bytes, or <see langword="null"/> if no arguments.</param>
+    /// <param name="argsLen">Length of <paramref name="argsData"/> in bytes.</param>
+    /// <param name="decodeResult">Decoder invoked inside Swift's borrow scope to deserialize the wire return payload.</param>
+    /// <returns>The decoded return value produced by the Swift closure.</returns>
+    /// <exception cref="ObjectDisposedException">Thrown when <paramref name="handle"/> has already been released.</exception>
+    /// <exception cref="DotSwiftException">Thrown when the Swift closure throws an error.</exception>
+    /// <exception cref="OperationCanceledException">Thrown when the Swift closure throws <c>CancellationError</c>.</exception>
     public static T InvokeSync<T>(
         DotSwiftCallbackHandle handle,
         nint invokePtr,
@@ -456,6 +466,13 @@ public static unsafe class DotSwiftCallbackRuntime
     /// Invokes a void-returning synchronous Swift closure trampoline, throwing <see cref="DotSwiftException"/>
     /// or <see cref="OperationCanceledException"/> if the Swift closure throws.
     /// </summary>
+    /// <param name="handle">The managed handle retaining the Swift callback box.</param>
+    /// <param name="invokePtr">The Swift <c>@convention(c)</c> synchronous invocation trampoline pointer.</param>
+    /// <param name="argsData">Pointer to the serialized wire argument bytes, or <see langword="null"/> if no arguments.</param>
+    /// <param name="argsLen">Length of <paramref name="argsData"/> in bytes.</param>
+    /// <exception cref="ObjectDisposedException">Thrown when <paramref name="handle"/> has already been released.</exception>
+    /// <exception cref="DotSwiftException">Thrown when the Swift closure throws an error.</exception>
+    /// <exception cref="OperationCanceledException">Thrown when the Swift closure throws <c>CancellationError</c>.</exception>
     public static void InvokeSyncVoid(
         DotSwiftCallbackHandle handle,
         nint invokePtr,
@@ -484,6 +501,17 @@ public static unsafe class DotSwiftCallbackRuntime
     /// Invokes a value-returning synchronous method or property getter on a Swift reverse-interface implementation,
     /// decoding the wire payload synchronously inside Swift's borrow scope.
     /// </summary>
+    /// <typeparam name="T">The decoded .NET return type.</typeparam>
+    /// <param name="handle">The managed handle retaining the Swift protocol box.</param>
+    /// <param name="invokeSyncPtr">The Swift <c>@convention(c)</c> synchronous method-id dispatch trampoline pointer.</param>
+    /// <param name="methodId">The generated dispatch identifier of the protocol member to invoke.</param>
+    /// <param name="argsData">Pointer to the serialized wire argument bytes, or <see langword="null"/> if no arguments.</param>
+    /// <param name="argsLen">Length of <paramref name="argsData"/> in bytes.</param>
+    /// <param name="decodeResult">Decoder invoked inside Swift's borrow scope to deserialize the wire return payload.</param>
+    /// <returns>The decoded return value produced by the Swift protocol implementation.</returns>
+    /// <exception cref="ObjectDisposedException">Thrown when <paramref name="handle"/> has already been released.</exception>
+    /// <exception cref="DotSwiftException">Thrown when the Swift implementation throws an error.</exception>
+    /// <exception cref="OperationCanceledException">Thrown when the Swift implementation throws <c>CancellationError</c>.</exception>
     public static T InvokeInterfaceSync<T>(
         DotSwiftCallbackHandle handle,
         nint invokeSyncPtr,
@@ -529,6 +557,14 @@ public static unsafe class DotSwiftCallbackRuntime
     /// <summary>
     /// Invokes a void-returning synchronous method or property setter on a Swift reverse-interface implementation.
     /// </summary>
+    /// <param name="handle">The managed handle retaining the Swift protocol box.</param>
+    /// <param name="invokeSyncPtr">The Swift <c>@convention(c)</c> synchronous method-id dispatch trampoline pointer.</param>
+    /// <param name="methodId">The generated dispatch identifier of the protocol member to invoke.</param>
+    /// <param name="argsData">Pointer to the serialized wire argument bytes, or <see langword="null"/> if no arguments.</param>
+    /// <param name="argsLen">Length of <paramref name="argsData"/> in bytes.</param>
+    /// <exception cref="ObjectDisposedException">Thrown when <paramref name="handle"/> has already been released.</exception>
+    /// <exception cref="DotSwiftException">Thrown when the Swift implementation throws an error.</exception>
+    /// <exception cref="OperationCanceledException">Thrown when the Swift implementation throws <c>CancellationError</c>.</exception>
     public static void InvokeInterfaceSyncVoid(
         DotSwiftCallbackHandle handle,
         nint invokeSyncPtr,
@@ -557,6 +593,16 @@ public static unsafe class DotSwiftCallbackRuntime
     /// <summary>
     /// Invokes an asynchronous Swift closure trampoline and bridges its completion and cancellation to a <see cref="Task{TResult}"/>.
     /// </summary>
+    /// <typeparam name="T">The decoded .NET result type.</typeparam>
+    /// <param name="handle">The managed handle retaining the Swift callback box.</param>
+    /// <param name="invokePtr">The Swift <c>@convention(c)</c> asynchronous invocation trampoline pointer.</param>
+    /// <param name="cancelTaskPtr">Pointer to the Swift function that cancels the spawned <c>Task</c> box.</param>
+    /// <param name="releaseTaskPtr">Pointer to the Swift function that releases the spawned <c>Task</c> box.</param>
+    /// <param name="argsData">Pointer to the serialized wire argument bytes, or <see langword="null"/> if no arguments.</param>
+    /// <param name="argsLen">Length of <paramref name="argsData"/> in bytes.</param>
+    /// <param name="cancellationToken">Token observed to cancel the underlying Swift <c>Task</c>.</param>
+    /// <param name="decodeResult">Optional decoder for the returned wire payload, or <see langword="null"/> for void async callbacks.</param>
+    /// <returns>A <see cref="Task{TResult}"/> completing with the Swift closure's result, cancellation, or error.</returns>
     public static Task<T> InvokeAsync<T>(
         DotSwiftCallbackHandle handle,
         nint invokePtr,
@@ -593,6 +639,14 @@ public static unsafe class DotSwiftCallbackRuntime
     /// <summary>
     /// Invokes a void-returning asynchronous Swift closure trampoline and bridges its completion and cancellation to a <see cref="Task"/>.
     /// </summary>
+    /// <param name="handle">The managed handle retaining the Swift callback box.</param>
+    /// <param name="invokePtr">The Swift <c>@convention(c)</c> asynchronous invocation trampoline pointer.</param>
+    /// <param name="cancelTaskPtr">Pointer to the Swift function that cancels the spawned <c>Task</c> box.</param>
+    /// <param name="releaseTaskPtr">Pointer to the Swift function that releases the spawned <c>Task</c> box.</param>
+    /// <param name="argsData">Pointer to the serialized wire argument bytes, or <see langword="null"/> if no arguments.</param>
+    /// <param name="argsLen">Length of <paramref name="argsData"/> in bytes.</param>
+    /// <param name="cancellationToken">Token observed to cancel the underlying Swift <c>Task</c>.</param>
+    /// <returns>A <see cref="Task"/> completing when the Swift closure finishes, cancels, or throws.</returns>
     public static Task InvokeAsyncVoid(
         DotSwiftCallbackHandle handle,
         nint invokePtr,
@@ -606,6 +660,17 @@ public static unsafe class DotSwiftCallbackRuntime
     /// <summary>
     /// Invokes an asynchronous method on a Swift reverse-interface implementation returning <see cref="Task{TResult}"/>.
     /// </summary>
+    /// <typeparam name="T">The decoded .NET result type.</typeparam>
+    /// <param name="handle">The managed handle retaining the Swift protocol box.</param>
+    /// <param name="invokeAsyncPtr">The Swift <c>@convention(c)</c> asynchronous method-id dispatch trampoline pointer.</param>
+    /// <param name="cancelTaskPtr">Pointer to the Swift function that cancels the spawned <c>Task</c> box.</param>
+    /// <param name="releaseTaskPtr">Pointer to the Swift function that releases the spawned <c>Task</c> box.</param>
+    /// <param name="methodId">The generated async dispatch identifier of the protocol method to invoke.</param>
+    /// <param name="argsData">Pointer to the serialized wire argument bytes, or <see langword="null"/> if no arguments.</param>
+    /// <param name="argsLen">Length of <paramref name="argsData"/> in bytes.</param>
+    /// <param name="cancellationToken">Token observed to cancel the underlying Swift <c>Task</c>.</param>
+    /// <param name="decodeResult">Optional decoder for the returned wire payload, or <see langword="null"/> for void async methods.</param>
+    /// <returns>A <see cref="Task{TResult}"/> completing with the Swift method's result, cancellation, or error.</returns>
     public static Task<T> InvokeInterfaceAsync<T>(
         DotSwiftCallbackHandle handle,
         nint invokeAsyncPtr,
@@ -643,6 +708,15 @@ public static unsafe class DotSwiftCallbackRuntime
     /// <summary>
     /// Invokes a void-returning asynchronous method on a Swift reverse-interface implementation.
     /// </summary>
+    /// <param name="handle">The managed handle retaining the Swift protocol box.</param>
+    /// <param name="invokeAsyncPtr">The Swift <c>@convention(c)</c> asynchronous method-id dispatch trampoline pointer.</param>
+    /// <param name="cancelTaskPtr">Pointer to the Swift function that cancels the spawned <c>Task</c> box.</param>
+    /// <param name="releaseTaskPtr">Pointer to the Swift function that releases the spawned <c>Task</c> box.</param>
+    /// <param name="methodId">The generated async dispatch identifier of the protocol method to invoke.</param>
+    /// <param name="argsData">Pointer to the serialized wire argument bytes, or <see langword="null"/> if no arguments.</param>
+    /// <param name="argsLen">Length of <paramref name="argsData"/> in bytes.</param>
+    /// <param name="cancellationToken">Token observed to cancel the underlying Swift <c>Task</c>.</param>
+    /// <returns>A <see cref="Task"/> completing when the Swift method finishes, cancels, or throws.</returns>
     public static Task InvokeInterfaceAsyncVoid(
         DotSwiftCallbackHandle handle,
         nint invokeAsyncPtr,
@@ -657,6 +731,8 @@ public static unsafe class DotSwiftCallbackRuntime
     /// <summary>
     /// Reads a <see cref="DotSwiftSyncCallback"/> encoded as 3 little-endian 64-bit pointer integers from <paramref name="reader"/>.
     /// </summary>
+    /// <param name="reader">The binary wire reader positioned at the encoded callback descriptor.</param>
+    /// <returns>The decoded <see cref="DotSwiftSyncCallback"/>.</returns>
     public static DotSwiftSyncCallback ReadSyncCallback(ref DotSwiftWireReader reader)
         => new()
         {
@@ -668,6 +744,8 @@ public static unsafe class DotSwiftCallbackRuntime
     /// <summary>
     /// Reads a <see cref="DotSwiftAsyncCallback"/> encoded as 5 little-endian 64-bit pointer integers from <paramref name="reader"/>.
     /// </summary>
+    /// <param name="reader">The binary wire reader positioned at the encoded callback descriptor.</param>
+    /// <returns>The decoded <see cref="DotSwiftAsyncCallback"/>.</returns>
     public static DotSwiftAsyncCallback ReadAsyncCallback(ref DotSwiftWireReader reader)
         => new()
         {
@@ -681,6 +759,8 @@ public static unsafe class DotSwiftCallbackRuntime
     /// <summary>
     /// Reads a <see cref="DotSwiftCallbackInterface"/> encoded as 6 little-endian 64-bit pointer integers from <paramref name="reader"/>.
     /// </summary>
+    /// <param name="reader">The binary wire reader positioned at the encoded reverse-interface descriptor.</param>
+    /// <returns>The decoded <see cref="DotSwiftCallbackInterface"/>.</returns>
     public static DotSwiftCallbackInterface ReadCallbackInterface(ref DotSwiftWireReader reader)
         => new()
         {

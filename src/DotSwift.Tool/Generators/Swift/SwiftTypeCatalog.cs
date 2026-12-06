@@ -53,12 +53,16 @@ internal sealed class SwiftTypeCatalog
     /// <summary>
     /// Determines whether <paramref name="dto"/> directly or transitively contains any Swift delegate or reverse callback interface.
     /// </summary>
+    /// <param name="dto">The DTO descriptor to inspect.</param>
+    /// <returns><see langword="true"/> if a callback or reverse interface is reachable from <paramref name="dto"/>; otherwise, <see langword="false"/>.</returns>
     public bool DtoContainsCallback(ExportedDtoManifest dto)
         => DtoContainsCallback(dto, new HashSet<string>(StringComparer.Ordinal));
 
     /// <summary>
     /// Determines whether <paramref name="union"/> directly or transitively contains any Swift delegate or reverse callback interface.
     /// </summary>
+    /// <param name="union">The polymorphic union descriptor to inspect.</param>
+    /// <returns><see langword="true"/> if a callback or reverse interface is reachable from any variant; otherwise, <see langword="false"/>.</returns>
     public bool UnionContainsCallback(ExportedUnionManifest union)
         => UnionContainsCallback(union, new HashSet<string>(StringComparer.Ordinal));
 
@@ -75,6 +79,8 @@ internal sealed class SwiftTypeCatalog
     /// Determines whether decoding <paramref name="dto"/> from <c>DotSwiftWireReader</c> can throw in Swift
     /// (occurs if and only if decoding may invoke <c>readURL()</c>).
     /// </summary>
+    /// <param name="dto">The DTO descriptor to inspect.</param>
+    /// <returns><see langword="true"/> if decoding <paramref name="dto"/> requires <c>try</c>; otherwise, <see langword="false"/>.</returns>
     public bool DtoReadCanThrow(ExportedDtoManifest dto)
         => DtoContainsUri(dto, new HashSet<string>(StringComparer.Ordinal));
 
@@ -82,6 +88,8 @@ internal sealed class SwiftTypeCatalog
     /// Determines whether decoding <paramref name="union"/> from <c>DotSwiftWireReader</c> can throw in Swift
     /// (occurs if and only if decoding may invoke <c>readURL()</c>).
     /// </summary>
+    /// <param name="union">The polymorphic union descriptor to inspect.</param>
+    /// <returns><see langword="true"/> if decoding <paramref name="union"/> requires <c>try</c>; otherwise, <see langword="false"/>.</returns>
     public bool UnionReadCanThrow(ExportedUnionManifest union)
         => UnionContainsUri(union, new HashSet<string>(StringComparer.Ordinal));
 
@@ -89,6 +97,8 @@ internal sealed class SwiftTypeCatalog
     /// Determines whether decoding a value of <paramref name="type"/> from <c>DotSwiftWireReader</c> can throw in Swift
     /// (occurs if and only if decoding may invoke <c>readURL()</c>).
     /// </summary>
+    /// <param name="type">The type reference to check.</param>
+    /// <returns><see langword="true"/> if wire deserialization requires <c>try</c>; otherwise, <see langword="false"/>.</returns>
     public bool TypeReadCanThrow(TypeRefManifest type)
         => TypeContainsUri(type, new HashSet<string>(StringComparer.Ordinal));
 

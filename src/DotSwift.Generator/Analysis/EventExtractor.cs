@@ -15,6 +15,13 @@ internal static class EventExtractor
     /// Extracts all eligible public static events from the target type specified by a <c>[SwiftStatic]</c> attribute,
     /// applying optional <c>Include</c>, <c>Exclude</c>, and <c>[SwiftIgnore]</c> filters.
     /// </summary>
+    /// <param name="attribute">The <c>[SwiftStatic]</c> attribute data.</param>
+    /// <param name="symbolPrefix">The module-level C ABI symbol prefix.</param>
+    /// <param name="registry">The type registry used to resolve payload types.</param>
+    /// <param name="events">The output list receiving extracted events.</param>
+    /// <param name="usedEntryPoints">Set of allocated C ABI entry points to prevent collisions.</param>
+    /// <param name="processedEventSymbols">Set of already processed event symbols to avoid duplicate exports.</param>
+    /// <param name="diagnostics">The diagnostic collector for reporting extraction errors.</param>
     public static void ExtractSwiftStaticAttribute(
         AttributeData attribute,
         string symbolPrefix,
@@ -58,6 +65,14 @@ internal static class EventExtractor
     /// Validates and extracts a top-level static event marked with <c>[SwiftExport]</c> or discovered via <c>[SwiftStatic]</c>.
     /// Reports <see cref="DiagnosticDescriptors.MustBePublicStatic"/> (<c>DSW002</c>) if the event is not public and static.
     /// </summary>
+    /// <param name="evt">The Roslyn event symbol to extract.</param>
+    /// <param name="eventAttribute">Optional <c>[SwiftExport]</c> attribute directly on <paramref name="evt"/>.</param>
+    /// <param name="typeSwiftNameOverride">Optional Swift container name overriding the declaring type's default Swift name.</param>
+    /// <param name="symbolPrefix">The module-level C ABI symbol prefix.</param>
+    /// <param name="registry">The type registry used to resolve payload types.</param>
+    /// <param name="events">The output list receiving the extracted <see cref="ExportedEvent"/>.</param>
+    /// <param name="usedEntryPoints">Set of allocated C ABI entry points.</param>
+    /// <param name="diagnostics">The diagnostic collector for reporting extraction errors.</param>
     public static void ExtractStaticEvent(
         IEventSymbol evt,
         AttributeData? eventAttribute,
@@ -96,6 +111,14 @@ internal static class EventExtractor
     /// <summary>
     /// Extracts an instance or static event belonging to an exported stateful object or protocol.
     /// </summary>
+    /// <param name="evt">The Roslyn event symbol to extract.</param>
+    /// <param name="eventAttribute">Optional <c>[SwiftExport]</c> attribute on <paramref name="evt"/>.</param>
+    /// <param name="objectSwiftName">The Swift name of the owning stateful object or protocol.</param>
+    /// <param name="symbolPrefix">The module-level C ABI symbol prefix.</param>
+    /// <param name="registry">The type registry used to resolve payload types.</param>
+    /// <param name="events">The output list receiving the extracted <see cref="ExportedEvent"/>.</param>
+    /// <param name="usedEntryPoints">Set of allocated C ABI entry points.</param>
+    /// <param name="diagnostics">The diagnostic collector for reporting extraction errors.</param>
     public static void ExtractObjectMemberEvent(
         IEventSymbol evt,
         AttributeData? eventAttribute,
@@ -122,6 +145,8 @@ internal static class EventExtractor
     /// Returns <see langword="true"/> if both the <c>add</c> and <c>remove</c> accessors of <paramref name="evt"/>
     /// are publicly accessible.
     /// </summary>
+    /// <param name="evt">The Roslyn event symbol to inspect.</param>
+    /// <returns><see langword="true"/> if both accessors are public; otherwise, <see langword="false"/>.</returns>
     public static bool HasPublicAccessors(IEventSymbol evt)
         => evt.AddMethod is { DeclaredAccessibility: Accessibility.Public }
            && evt.RemoveMethod is { DeclaredAccessibility: Accessibility.Public };

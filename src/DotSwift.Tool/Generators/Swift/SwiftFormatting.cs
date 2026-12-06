@@ -196,6 +196,8 @@ internal static class SwiftFormatting
     /// <c>Void</c> for signal events, the single element type for 1-payload events,
     /// or a (labeled or unlabeled) Swift tuple for multi-parameter events.
     /// </summary>
+    /// <param name="exportedEvent">The exported event descriptor.</param>
+    /// <returns>The formatted Swift element type syntax.</returns>
     public static string FormatEventElementType(ExportedEventManifest exportedEvent)
     {
         if (exportedEvent.Payload.Count == 0)
@@ -220,7 +222,8 @@ internal static class SwiftFormatting
 
     /// <summary>
     /// Formats a recursive <see cref="TypeRefManifest"/> into idiomatic Swift type syntax
-    /// (including <c>any Protocol</c>, <c>(any Protocol)?</c>, <c>[T]</c>, <c>Set&lt;T&gt;</c>, and <c>[K: V]</c>).
+    /// (including <c>any Protocol</c>, <c>(any Protocol)?</c>, <c>@Sendable (...) [async] throws -&gt; R</c>,
+    /// <c>[T]</c>, <c>Set&lt;T&gt;</c>, and <c>[K: V]</c>).
     /// </summary>
     /// <param name="type">The type descriptor to format.</param>
     /// <returns>The Swift type syntax.</returns>

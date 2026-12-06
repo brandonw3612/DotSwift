@@ -17,6 +17,13 @@ internal sealed record ExportedCallbackParameter
     /// <summary>Gets a value indicating whether the parameter uses the <c>in</c> modifier.</summary>
     public bool IsInParameter { get; }
 
+    /// <summary>
+    /// Initializes a new instance of the <see cref="ExportedCallbackParameter"/> record.
+    /// </summary>
+    /// <param name="name">The parameter identifier.</param>
+    /// <param name="type">The resolved DotSwift type descriptor.</param>
+    /// <param name="exactCSharpType">The exact C# type syntax for proxy implementation.</param>
+    /// <param name="isInParameter">Whether the parameter uses the <c>in</c> modifier.</param>
     public ExportedCallbackParameter(string name, TypeRef type, string exactCSharpType, bool isInParameter = false)
     {
         Name = name;

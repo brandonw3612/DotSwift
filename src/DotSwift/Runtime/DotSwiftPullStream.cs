@@ -33,6 +33,13 @@ public static unsafe class DotSwiftPullStream
     /// Allocates a <see cref="GCHandle"/> wrapping a lazy <see cref="IAsyncEnumerable{T}"/> factory
     /// and its wire item serializer for repeated Swift iteration.
     /// </summary>
+    /// <typeparam name="T">The yielded item type of the async sequence.</typeparam>
+    /// <param name="factory">Factory invoked per iterator with that iterator's <see cref="CancellationToken"/>.</param>
+    /// <param name="serializeItem">Serializer encoding each yielded item into an owned <see cref="DotSwiftBuffer"/>.</param>
+    /// <returns>An opaque handle to the allocated stream sequence box.</returns>
+    /// <exception cref="ArgumentNullException">
+    /// Thrown when <paramref name="factory"/> or <paramref name="serializeItem"/> is <see langword="null"/>.
+    /// </exception>
     public static nint Create<T>(
         Func<CancellationToken, IAsyncEnumerable<T>> factory,
         Func<T, DotSwiftBuffer> serializeItem)
@@ -45,8 +52,9 @@ public static unsafe class DotSwiftPullStream
 
     /// <summary>
     /// Releases the <see cref="GCHandle"/> of a stream sequence created by <see cref="Create{T}"/>.
-    /// Called by Swift sequence storage <c>deinit</c>.
+    /// Called by Swift sequence storage <c>deinit</c>. Does nothing if <paramref name="streamHandle"/> is zero.
     /// </summary>
+    /// <param name="streamHandle">An opaque stream handle previously returned by <see cref="Create{T}"/>.</param>
     public static void Release(nint streamHandle)
     {
         if (streamHandle == 0) return;
@@ -57,6 +65,8 @@ public static unsafe class DotSwiftPullStream
     /// Creates a new pull-based enumerator state machine for <paramref name="streamHandle"/>.
     /// Does not invoke <see cref="IAsyncEnumerable{T}.GetAsyncEnumerator"/> until the first <see cref="MoveNext"/>.
     /// </summary>
+    /// <param name="streamHandle">An opaque stream handle previously returned by <see cref="Create{T}"/>.</param>
+    /// <returns>An opaque enumerator handle, or <c>0</c> if <paramref name="streamHandle"/> is invalid.</returns>
     public static nint CreateEnumerator(nint streamHandle)
     {
         if (streamHandle == 0) return 0;
@@ -69,8 +79,12 @@ public static unsafe class DotSwiftPullStream
 
     /// <summary>
     /// Requests the next item from <paramref name="enumeratorHandle"/>, guaranteeing that
-    /// <paramref name="callbackPtr"/> is invoked exactly once with <paramref name="requestContext"/>.
+    /// <paramref name="callbackPtr"/> is invoked exactly once with <paramref name="requestContext"/>
+    /// (status <c>0</c> = item, <c>1</c> = completed, <c>2</c> = error, <c>3</c> = cancelled).
     /// </summary>
+    /// <param name="enumeratorHandle">An opaque enumerator handle returned by <see cref="CreateEnumerator"/>.</param>
+    /// <param name="requestContext">Opaque per-request Swift context pointer forwarded back to <paramref name="callbackPtr"/>.</param>
+    /// <param name="callbackPtr">Pointer to the Swift <c>@convention(c)</c> completion callback.</param>
     public static void MoveNext(nint enumeratorHandle, nint requestContext, nint callbackPtr)
     {
         if (enumeratorHandle == 0)
@@ -92,7 +106,9 @@ public static unsafe class DotSwiftPullStream
 
     /// <summary>
     /// Cancels the enumerator's <see cref="CancellationTokenSource"/> without disposing its handle.
+    /// Does nothing if <paramref name="enumeratorHandle"/> is zero.
     /// </summary>
+    /// <param name="enumeratorHandle">An opaque enumerator handle returned by <see cref="CreateEnumerator"/>.</param>
     public static void CancelEnumerator(nint enumeratorHandle)
     {
         if (enumeratorHandle == 0) return;
@@ -109,7 +125,9 @@ public static unsafe class DotSwiftPullStream
     /// <paramref name="enumeratorHandle"/>. Non-blocking: .NET cancels any in-flight <c>MoveNextAsync</c>,
     /// awaits its completion before running <see cref="IAsyncDisposable.DisposeAsync"/>, and frees the
     /// enumerator's <see cref="GCHandle"/> itself once disposal finishes.
+    /// Does nothing if <paramref name="enumeratorHandle"/> is zero.
     /// </summary>
+    /// <param name="enumeratorHandle">An opaque enumerator handle returned by <see cref="CreateEnumerator"/>.</param>
     public static void DisposeEnumerator(nint enumeratorHandle)
     {
         if (enumeratorHandle == 0) return;

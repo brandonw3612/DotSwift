@@ -1042,7 +1042,7 @@ public sealed class GeneratorFeatureTests
                         // expected
                     }
 
-                    // AsyncThrowingStream decoding invalid URI must finish with DotSwiftError
+                    // DotSwiftAsyncStream decoding invalid URI must throw DotSwiftError
                     do {
                         for try await _ in UrlApi.streamLinks(mode: 3) {
                             fail("Should not yield invalid URL")

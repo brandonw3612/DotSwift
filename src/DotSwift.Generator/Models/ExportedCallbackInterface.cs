@@ -11,7 +11,7 @@ internal sealed record ExportedCallbackInterface
     /// <summary>Gets the exported Swift protocol name.</summary>
     public string SwiftName { get; }
 
-    /// <summary>Gets the sanitized C# proxy class identifier emitted inside <c>__DotSwiftExports</c>.</summary>
+    /// <summary>Gets the sanitized C# proxy class identifier emitted in the <c>DotSwift.Generated</c> namespace.</summary>
     public string ProxyClassName { get; }
 
     /// <summary>Gets the minimal set of exported ancestor <c>[SwiftProtocol]</c> Swift protocol names refined by this protocol.</summary>
@@ -44,6 +44,19 @@ internal sealed record ExportedCallbackInterface
     /// <summary>Gets a value indicating whether this interface has any asynchronous methods.</summary>
     public bool HasAsyncOperations => Methods.Any(m => m.IsAsync);
 
+    /// <summary>
+    /// Initializes a new instance of the <see cref="ExportedCallbackInterface"/> record.
+    /// </summary>
+    /// <param name="cSharpFullName">The fully qualified C# interface name.</param>
+    /// <param name="swiftName">The exported Swift protocol name.</param>
+    /// <param name="proxyClassName">The generated C# proxy class name.</param>
+    /// <param name="implementedProtocols">The minimal exported ancestor protocol names refined by this protocol.</param>
+    /// <param name="isDisposable">Whether the interface inherits from <see cref="System.IDisposable"/>.</param>
+    /// <param name="baseIsDisposable">Whether a refined ancestor protocol already declares <c>dispose()</c>.</param>
+    /// <param name="disposeMethodId">The sync dispatch ID for <see cref="System.IDisposable.Dispose"/>, if disposable.</param>
+    /// <param name="properties">All properties implemented by the proxy and Swift dispatch table.</param>
+    /// <param name="methods">All methods implemented by the proxy and Swift dispatch table.</param>
+    /// <param name="docComment">Optional XML doc summary.</param>
     public ExportedCallbackInterface(
         string cSharpFullName,
         string swiftName,

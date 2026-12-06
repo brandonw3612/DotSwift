@@ -11,7 +11,7 @@ public sealed class TypeRefManifest
     [JsonPropertyName("kind")]
     public string Kind { get; set; } = "Void";
 
-    /// <summary>Gets or sets the Swift type name for named kinds (<c>Enum</c>, <c>Dto</c>, <c>Union</c>, or <c>Object</c>).</summary>
+    /// <summary>Gets or sets the Swift type name for named kinds (<c>Enum</c>, <c>Dto</c>, <c>Union</c>, <c>Object</c>, or <c>CallbackInterface</c>).</summary>
     [JsonPropertyName("name")]
     public string? Name { get; set; }
 

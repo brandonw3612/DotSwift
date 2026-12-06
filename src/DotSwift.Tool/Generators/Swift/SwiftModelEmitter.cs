@@ -4,8 +4,8 @@ using DotSwift.Tool.Models;
 namespace DotSwift.Tool.Generators.Swift;
 
 /// <summary>
-/// Emits Swift data model declarations under <c>Models/</c>: raw-value <c>enum</c>s,
-/// DTO <c>struct</c>s, and polymorphic associated-value <c>enum</c> / <c>indirect enum</c> unions,
+/// Emits Swift data model declarations under <c>Models/</c>: <c>OptionSet</c> structs and open <c>RawRepresentable</c>
+/// <c>enum</c>s, DTO <c>struct</c>s, and polymorphic associated-value <c>enum</c> / <c>indirect enum</c> unions,
 /// along with their direction-pruned <c>_dotSwiftRead</c> and <c>_dotSwiftWrite</c> wire extensions.
 /// </summary>
 internal static class SwiftModelEmitter
@@ -179,6 +179,7 @@ internal static class SwiftModelEmitter
     /// <param name="sb">The destination Swift source builder.</param>
     /// <param name="dto">The DTO manifest descriptor.</param>
     /// <param name="containsObject">Whether the DTO transitively holds any stateful object handle.</param>
+    /// <param name="containsCallback">Whether the DTO transitively holds any Swift closure or reverse callback interface.</param>
     /// <param name="catalog">Type catalog used during wire codec emission.</param>
     /// <param name="tempId">Counter for unique temporary Swift variable names.</param>
     public static void EmitDto(
@@ -279,6 +280,7 @@ internal static class SwiftModelEmitter
     /// <param name="sb">The destination Swift source builder.</param>
     /// <param name="union">The polymorphic union manifest descriptor.</param>
     /// <param name="containsObject">Whether any variant transitively holds a stateful object handle.</param>
+    /// <param name="containsCallback">Whether any variant transitively holds any Swift closure or reverse callback interface.</param>
     /// <param name="isIndirect">Whether direct inline recursion requires the <c>indirect</c> modifier.</param>
     /// <param name="catalog">Type catalog used during wire codec emission.</param>
     /// <param name="tempId">Counter for unique temporary Swift variable names.</param>
@@ -400,7 +402,7 @@ internal static class SwiftModelEmitter
     /// </summary>
     /// <param name="typeName">The Swift type name of the DTO or union.</param>
     /// <param name="members">The stored fields or shared properties available on the type.</param>
-    /// <param name="containsObject">Whether the type transitively references a stateful object handle.</param>
+    /// <param name="containsObject">Whether the type transitively references a stateful object handle or Swift callback (restricting conformances to <c>Sendable</c>).</param>
     /// <returns>
     /// A tuple of the formatted Swift conformance list and an optional alias member for synthesizing <c>public var id</c>.
     /// </returns>

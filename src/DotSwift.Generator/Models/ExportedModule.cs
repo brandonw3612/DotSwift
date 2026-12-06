@@ -96,6 +96,15 @@ internal sealed record ExportedModule
     /// <summary>
     /// Initializes a new instance of the <see cref="ExportedModule"/> record.
     /// </summary>
+    /// <param name="assemblyName">The compilation assembly name.</param>
+    /// <param name="symbolPrefix">The snake_case C ABI symbol prefix.</param>
+    /// <param name="enums">All exported enums referenced by exported signatures.</param>
+    /// <param name="dtos">All exported DTOs referenced by exported signatures.</param>
+    /// <param name="unions">All exported polymorphic DTO unions referenced by exported signatures.</param>
+    /// <param name="objects">All exported stateful objects and protocols.</param>
+    /// <param name="callbackInterfaces">All exported <c>[SwiftProtocol]</c> reverse interfaces.</param>
+    /// <param name="methods">All top-level exported static methods.</param>
+    /// <param name="events">All top-level exported static events.</param>
     public ExportedModule(
         string assemblyName,
         string symbolPrefix,

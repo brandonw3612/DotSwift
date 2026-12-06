@@ -3,9 +3,10 @@ using DotSwift.Tool.Models;
 namespace DotSwift.Tool.Generators;
 
 /// <summary>
-/// Emits the static Swift runtime support source files included in every generated Swift package:
+/// Emits the Swift runtime support source files included in a generated Swift package:
 /// binary wire codec (<c>DotSwiftWire.swift</c>), bridged error type (<c>DotSwiftError.swift</c>),
-/// object handle provider (<c>DotSwiftObject.swift</c>), and async/streaming boxes (<c>DotSwiftAsync.swift</c>).
+/// object handle runtime (<c>DotSwiftObject.swift</c>), async/streaming/event runtime (<c>DotSwiftAsync.swift</c>),
+/// and callback/reverse-protocol runtime (<c>DotSwiftCallback.swift</c>).
 /// </summary>
 public static class SwiftWireRuntimeGenerator
 {
@@ -534,7 +535,8 @@ public static class SwiftWireRuntimeGenerator
 
     /// <summary>
     /// Generates <c>Runtime/DotSwiftAsync.swift</c> defining <c>_DotSwiftAsyncBox</c>,
-    /// <c>_DotSwiftCancellationHandle</c>, and <c>_DotSwiftStreamBox</c> for Swift concurrency bridging.
+    /// <c>_DotSwiftCancellationHandle</c>, <c>_DotSwiftStreamBox</c>, <c>_dotSwiftEncodeBufferingPolicy</c>,
+    /// and the pull-based <c>DotSwiftAsyncStream&lt;Element&gt;</c> sequence and its supporting boxes for Swift concurrency bridging.
     /// </summary>
     /// <returns>The Swift source text for the async and streaming runtime.</returns>
     public static string GenerateAsyncRuntime() =>
@@ -976,6 +978,9 @@ public static class SwiftWireRuntimeGenerator
     /// Generates <c>Runtime/DotSwiftCallback.swift</c> containing Swift callback boxing, task cancellation,
     /// async completion helpers, native buffer allocation, error encoding, and wire callback writers.
     /// </summary>
+    /// <param name="cModuleName">The C umbrella module name imported by the generated file.</param>
+    /// <param name="manifest">The export manifest providing the symbol prefix and buffer allocation entry point.</param>
+    /// <returns>The Swift source text for the callback runtime.</returns>
     public static string GenerateCallbackRuntime(string cModuleName, ExportManifest manifest)
     {
         string prefix = manifest.SymbolPrefix;

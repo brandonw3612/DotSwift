@@ -23,7 +23,7 @@ internal sealed record ExportedMethod
     /// <summary>Gets a value indicating whether this method bridges to Swift <c>async throws</c>.</summary>
     public bool IsAsync { get; }
 
-    /// <summary>Gets a value indicating whether this method bridges to Swift <c>AsyncThrowingStream</c>.</summary>
+    /// <summary>Gets a value indicating whether this method bridges to a pull-based Swift <c>DotSwiftAsyncStream</c>.</summary>
     public bool IsStream { get; }
 
     /// <summary>Gets a value indicating whether synchronous Swift wrappers omit <c>throws</c> and trap on unexpected errors.</summary>

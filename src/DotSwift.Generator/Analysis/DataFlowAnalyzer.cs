@@ -4,9 +4,10 @@ using DotSwift.Generator.Models;
 namespace DotSwift.Generator.Analysis;
 
 /// <summary>
-/// Performs transitive data-flow analysis across all surviving exported methods and object members
-/// to determine which direction(s) (<see cref="DataFlowDirection.ToSwift"/>, <see cref="DataFlowDirection.FromSwift"/>,
-/// or <see cref="DataFlowDirection.Both"/>) each enum, DTO, and union travels, pruning unreferenced orphan types.
+/// Performs transitive data-flow analysis across all surviving exported methods, events, object members,
+/// and reverse callback interfaces to determine which direction(s) (<see cref="DataFlowDirection.ToSwift"/>,
+/// <see cref="DataFlowDirection.FromSwift"/>, or <see cref="DataFlowDirection.Both"/>) each enum, DTO, and union travels,
+/// pruning unreferenced orphan types.
 /// </summary>
 internal static class DataFlowAnalyzer
 {
@@ -16,7 +17,9 @@ internal static class DataFlowAnalyzer
     /// </summary>
     /// <param name="registry">The populated <see cref="TypeRegistry"/> containing all discovered types.</param>
     /// <param name="methods">All valid top-level exported static methods.</param>
+    /// <param name="events">All valid top-level exported static events.</param>
     /// <param name="objects">All valid exported stateful objects and protocols.</param>
+    /// <param name="callbackInterfaces">All valid exported <c>[SwiftProtocol]</c> reverse interfaces.</param>
     /// <returns>
     /// A tuple of deterministically ordered enums, DTOs,
     /// and unions annotated with their computed <see cref="DataFlowDirection"/>.

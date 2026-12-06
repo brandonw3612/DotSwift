@@ -51,8 +51,22 @@ internal sealed record TypeRef
     public bool DelegateHasCancellationToken => DelegateParameters.Any(p => p.Type.Kind == SwiftTypeKind.CancellationToken);
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="TypeRef"/> class.
+    /// Initializes a new instance of the <see cref="TypeRef"/> record.
     /// </summary>
+    /// <param name="kind">The DotSwift category of this type.</param>
+    /// <param name="cSharpFullName">The fully qualified C# type name.</param>
+    /// <param name="swiftName">The exported Swift type name for named types.</param>
+    /// <param name="isValueType">Whether the underlying .NET type is a value type.</param>
+    /// <param name="isInterfaceObject">Whether an <see cref="SwiftTypeKind.Object"/> reference represents a Swift <c>protocol</c>.</param>
+    /// <param name="underlyingKind">The integral underlying kind when <paramref name="kind"/> is <see cref="SwiftTypeKind.Enum"/>.</param>
+    /// <param name="listKind">The concrete C# container kind for lists and byte buffers.</param>
+    /// <param name="elementType">The element type for optionals, lists, and sets.</param>
+    /// <param name="keyType">The key type for dictionaries.</param>
+    /// <param name="valueType">The value type for dictionaries.</param>
+    /// <param name="delegateParameters">The delegate parameter descriptors when <paramref name="kind"/> is <see cref="SwiftTypeKind.Delegate"/>.</param>
+    /// <param name="delegateReturnType">The unwrapped delegate return type when <paramref name="kind"/> is <see cref="SwiftTypeKind.Delegate"/>.</param>
+    /// <param name="delegateIsAsync">Whether a delegate returns <c>Task</c>/<c>ValueTask</c>.</param>
+    /// <param name="delegateIsValueTask">Whether an asynchronous delegate returns <c>ValueTask</c>/<c>ValueTask&lt;T&gt;</c>.</param>
     public TypeRef(
         SwiftTypeKind kind,
         string cSharpFullName,

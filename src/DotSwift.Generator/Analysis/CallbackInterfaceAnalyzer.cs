@@ -14,6 +14,8 @@ internal static class CallbackInterfaceAnalyzer
     /// <summary>
     /// Populates minimal exported ancestor <c>[SwiftProtocol]</c> protocols for every discovered spec.
     /// </summary>
+    /// <param name="specs">All discovered reverse callback interface specifications.</param>
+    /// <param name="specsByFullName">Lookup of specifications keyed by fully qualified C# interface name.</param>
     public static void ResolveHierarchy(
         IReadOnlyList<CallbackInterfaceSpec> specs,
         Dictionary<string, CallbackInterfaceSpec> specsByFullName)
@@ -50,6 +52,9 @@ internal static class CallbackInterfaceAnalyzer
     /// <summary>
     /// Topologically orders <paramref name="specs"/> so refined ancestor callback protocols appear before child protocols.
     /// </summary>
+    /// <param name="specs">The specifications to sort.</param>
+    /// <param name="specsByFullName">Lookup of specifications keyed by fully qualified C# interface name.</param>
+    /// <returns>A deterministically ordered list in topological dependency order.</returns>
     public static List<CallbackInterfaceSpec> TopologicalSort(
         IReadOnlyList<CallbackInterfaceSpec> specs,
         Dictionary<string, CallbackInterfaceSpec> specsByFullName)
@@ -84,6 +89,12 @@ internal static class CallbackInterfaceAnalyzer
     /// Extracts a complete <see cref="ExportedCallbackInterface"/> from <paramref name="spec"/>,
     /// validating every member that the generated C# proxy class must implement.
     /// </summary>
+    /// <param name="spec">The callback interface specification to extract.</param>
+    /// <param name="specsByFullName">Lookup of all discovered callback interface specifications.</param>
+    /// <param name="extractedByFullName">Previously extracted ancestor callback interfaces (in topological order).</param>
+    /// <param name="registry">The type registry used to resolve member signatures.</param>
+    /// <param name="diagnostics">The diagnostic collector for reporting validation errors.</param>
+    /// <returns>The extracted <see cref="ExportedCallbackInterface"/>, or <see langword="null"/> if validation failed.</returns>
     public static ExportedCallbackInterface? ExtractCallbackInterface(
         CallbackInterfaceSpec spec,
         Dictionary<string, CallbackInterfaceSpec> specsByFullName,

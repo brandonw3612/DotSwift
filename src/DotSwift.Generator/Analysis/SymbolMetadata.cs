@@ -29,6 +29,9 @@ internal static class SymbolMetadata
     /// otherwise falls back to <paramref name="fallback"/> (preventing referenced-assembly metadata locations
     /// from hiding source-level attribute diagnostics).
     /// </summary>
+    /// <param name="preferred">The primary symbol location to check.</param>
+    /// <param name="fallback">The fallback source location used when <paramref name="preferred"/> is not in source.</param>
+    /// <returns><paramref name="preferred"/> if it is in source; otherwise, <paramref name="fallback"/>.</returns>
     public static Location? PickSourceLocation(Location? preferred, Location? fallback)
         => preferred is { IsInSource: true } ? preferred : fallback;
 
@@ -55,7 +58,7 @@ internal static class SymbolMetadata
     /// Determines whether <paramref name="symbol"/> is excluded from export
     /// via <c>[SwiftIgnore]</c> or <c>[JsonIgnore]</c>.
     /// </summary>
-    /// <param name="symbol">The property, field, constructor, or method symbol to check.</param>
+    /// <param name="symbol">The property, field, constructor, method, or event symbol to check.</param>
     /// <returns><see langword="true"/> if the member should be ignored; otherwise, <see langword="false"/>.</returns>
     public static bool HasIgnoreAttribute(ISymbol symbol) =>
         symbol.GetAttributes().Any(attribute =>
@@ -346,6 +349,19 @@ internal static class SymbolMetadata
     /// Checks whether <paramref name="returnType"/> is <c>Task</c>, <c>Task&lt;T&gt;</c>,
     /// <c>ValueTask</c>, or <c>ValueTask&lt;T&gt;</c>, extracting its inner result type and whether it is a <c>ValueTask</c>.
     /// </summary>
+    /// <param name="returnType">The method's declared return type symbol.</param>
+    /// <param name="resultType">
+    /// When this method returns <see langword="true"/>, contains the inner <c>TResult</c> symbol,
+    /// or <see langword="null"/> for non-generic <c>Task</c>/<c>ValueTask</c>.
+    /// </param>
+    /// <param name="isValueTask">
+    /// When this method returns <see langword="true"/>, receives <see langword="true"/> for
+    /// <c>ValueTask</c>/<c>ValueTask&lt;T&gt;</c> and <see langword="false"/> for <c>Task</c>/<c>Task&lt;T&gt;</c>.
+    /// </param>
+    /// <returns>
+    /// <see langword="true"/> if <paramref name="returnType"/> is a task-like async type;
+    /// otherwise, <see langword="false"/>.
+    /// </returns>
     public static bool TryUnwrapAsyncReturnType(ITypeSymbol returnType, out ITypeSymbol? resultType, out bool isValueTask)
     {
         if (returnType is INamedTypeSymbol namedType)

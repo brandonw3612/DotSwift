@@ -27,7 +27,7 @@ public sealed class ExportedMethodManifest
     [JsonPropertyName("isAsync")]
     public bool IsAsync { get; set; }
 
-    /// <summary>Gets or sets a value indicating whether the method is emitted as a Swift <c>AsyncThrowingStream</c>.</summary>
+    /// <summary>Gets or sets a value indicating whether the method is emitted as a pull-based Swift <c>DotSwiftAsyncStream</c>.</summary>
     [JsonPropertyName("isStream")]
     public bool IsStream { get; set; }
 

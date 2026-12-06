@@ -48,6 +48,16 @@ internal sealed record ExportedEvent
     /// <summary>
     /// Initializes a new instance of the <see cref="ExportedEvent"/> record.
     /// </summary>
+    /// <param name="containingTypeFullName">The fully qualified C# name of the declaring type.</param>
+    /// <param name="containingTypeSwiftName">The Swift namespace, class, or protocol name owning this event.</param>
+    /// <param name="cSharpEventName">The original C# event name.</param>
+    /// <param name="swiftEventName">The Swift-idiomatic subscription method name.</param>
+    /// <param name="delegateTypeFullName">The fully qualified non-nullable C# delegate type name.</param>
+    /// <param name="hasSenderParameter">Whether the delegate includes an ignored <c>object? sender</c> parameter.</param>
+    /// <param name="hasIgnoredEventArgsParameter">Whether the delegate includes an ignored <see cref="System.EventArgs"/> parameter.</param>
+    /// <param name="payloadParameters">The resolved payload parameters forwarded to Swift.</param>
+    /// <param name="entryPoint">The unique C ABI entry point name allocated for subscribing to this event.</param>
+    /// <param name="docComment">Optional XML doc summary.</param>
     public ExportedEvent(
         string containingTypeFullName,
         string containingTypeSwiftName,

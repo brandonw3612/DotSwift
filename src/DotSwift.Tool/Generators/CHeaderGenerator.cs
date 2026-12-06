@@ -11,7 +11,8 @@ public static class CHeaderGenerator
 {
     /// <summary>
     /// Generates the complete C header declaring the module's buffer struct, async callback typedef,
-    /// memory/cancellation runtime functions, top-level static exports, and stateful object exports.
+    /// optional callback/reverse-protocol vtable structs, memory/cancellation/pull-stream runtime functions,
+    /// top-level static exports (methods and events), and stateful object exports.
     /// </summary>
     /// <param name="cModuleName">The C umbrella module name used to construct the header include guard.</param>
     /// <param name="manifest">The deserialized export manifest.</param>
@@ -221,6 +222,7 @@ public static class CHeaderGenerator
     /// <param name="sb">The destination C header builder.</param>
     /// <param name="method">The exported method descriptor.</param>
     /// <param name="hasSelfParameter">Whether to prepend <c>void* self</c> for an instance method.</param>
+    /// <param name="symbolPrefix">The module-level C ABI symbol prefix used for callback struct typedef names.</param>
     /// <param name="bufferType">The module's C buffer struct typedef name.</param>
     /// <param name="asyncCallbackType">The module's C async callback function pointer typedef name.</param>
     private static void EmitMethodPrototype(
@@ -265,6 +267,13 @@ public static class CHeaderGenerator
         sb.AppendLine($"{returnType} {method.EntryPoint}({parameterList});");
     }
 
+    /// <summary>
+    /// Emits a single C function prototype for subscribing to an exported static or instance C# event.
+    /// </summary>
+    /// <param name="sb">The destination C header builder.</param>
+    /// <param name="exportedEvent">The exported event descriptor.</param>
+    /// <param name="hasSelfParameter">Whether to prepend <c>void* self</c> for an instance event.</param>
+    /// <param name="asyncCallbackType">The module's C async callback function pointer typedef name.</param>
     private static void EmitEventPrototype(
         StringBuilder sb,
         ExportedEventManifest exportedEvent,
@@ -284,6 +293,13 @@ public static class CHeaderGenerator
         sb.AppendLine($"void {exportedEvent.EntryPoint}({string.Join(", ", cParams)});");
     }
 
+    /// <summary>
+    /// Builds the C parameter declaration list for <paramref name="parameters"/>,
+    /// expanding wire-serialized and <c>String</c> parameters into <c>(const uint8_t* name_data, int32_t name_len)</c> pairs.
+    /// </summary>
+    /// <param name="parameters">The parameter manifest list.</param>
+    /// <param name="symbolPrefix">The module-level C ABI symbol prefix used for callback struct typedef names.</param>
+    /// <returns>The ordered list of C parameter declarations.</returns>
     private static List<string> BuildCParameters(IReadOnlyList<ExportedParameterManifest> parameters, string symbolPrefix)
     {
         var cParams = new List<string>();
@@ -302,6 +318,13 @@ public static class CHeaderGenerator
         return cParams;
     }
 
+    /// <summary>
+    /// Maps a non-wire <see cref="TypeRefManifest"/> to its C ABI scalar or callback-struct type.
+    /// </summary>
+    /// <param name="type">The manifest type descriptor.</param>
+    /// <param name="isReturn">Whether the type appears in a return position.</param>
+    /// <param name="symbolPrefix">The module-level C ABI symbol prefix used for callback struct typedef names.</param>
+    /// <returns>The C type syntax.</returns>
     private static string ToCType(TypeRefManifest type, bool isReturn, string symbolPrefix) => type.Kind switch
     {
         "Enum" => ToPrimitiveCType(type.UnderlyingType ?? "Int32", isReturn),

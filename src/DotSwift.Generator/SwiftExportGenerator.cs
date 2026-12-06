@@ -10,7 +10,7 @@ namespace DotSwift.Generator;
 
 /// <summary>
 /// Roslyn incremental source generator that scans a Bridge compilation for DotSwift export attributes
-/// (<c>[SwiftExport]</c>, <c>[SwiftStatic]</c>, <c>[SwiftObject]</c>, and <c>[SwiftUnion]</c>) and emits:
+/// (<c>[SwiftExport]</c>, <c>[SwiftStatic]</c>, <c>[SwiftObject]</c>, <c>[SwiftProtocol]</c>, and <c>[SwiftUnion]</c>) and emits:
 /// <list type="bullet">
 ///   <item><c>DotSwift.Exports.g.cs</c> — NativeAOT <c>[UnmanagedCallersOnly]</c> C ABI entry points and binary wire codecs.</item>
 ///   <item><c>DotSwift.Manifest.g.cs</c> — JSON export IR manifest consumed by <c>DotSwift.Tool</c> to generate C headers and Swift packages.</item>
@@ -149,6 +149,7 @@ public sealed class SwiftExportGenerator : IIncrementalGenerator
     /// <param name="exportTargetTypeNames">Metadata names of types containing direct <c>[SwiftExport]</c> attributes.</param>
     /// <param name="staticHolderTypeNames">Metadata names of classes decorated with <c>[SwiftStatic]</c>.</param>
     /// <param name="objectHolderTypeNames">Metadata names of classes decorated with <c>[SwiftObject]</c>.</param>
+    /// <param name="callbackHolderTypeNames">Metadata names of classes or interfaces decorated with <c>[SwiftProtocol]</c>.</param>
     /// <param name="unionHolderTypeNames">Metadata names of types decorated with <c>[SwiftUnion]</c>.</param>
     /// <param name="cancellationToken">Token observed to cancel stale incremental runs promptly.</param>
     /// <returns>A value-equatable <see cref="GenerationResult"/> safe for Roslyn incremental caching.</returns>
@@ -275,10 +276,10 @@ public sealed class SwiftExportGenerator : IIncrementalGenerator
     }
 
     /// <summary>
-    /// Computes the metadata name of <paramref name="symbol"/> (or its declaring type for method symbols)
+    /// Computes the metadata name of <paramref name="symbol"/> (or its declaring type for method and event symbols)
     /// suitable for <see cref="Compilation.GetTypeByMetadataName(string)"/>, without retaining the symbol itself.
     /// </summary>
-    /// <param name="symbol">The attributed type or method symbol.</param>
+    /// <param name="symbol">The attributed type, method, or event symbol.</param>
     /// <returns>The metadata name of the owning type, or <see langword="null"/> if unavailable.</returns>
     private static string? GetTargetTypeMetadataName(ISymbol? symbol)
     {
@@ -447,6 +448,11 @@ public sealed class SwiftExportGenerator : IIncrementalGenerator
     /// validates they target closed interfaces without conflicting with <c>[SwiftObject]</c>,
     /// and pre-registers them in <paramref name="registry"/>.
     /// </summary>
+    /// <param name="compilation">The compilation whose assembly attributes are scanned.</param>
+    /// <param name="callbackHolders">Type symbols carrying type-level <c>[SwiftProtocol]</c> attributes.</param>
+    /// <param name="registry">The type registry receiving reverse-interface stubs prior to signature resolution.</param>
+    /// <param name="diagnostics">The diagnostic collector for reporting invalid protocol declarations.</param>
+    /// <returns>The deduplicated list of discovered <see cref="CallbackInterfaceSpec"/> entries.</returns>
     private static List<CallbackInterfaceSpec> CollectCallbackInterfaceSpecs(
         Compilation compilation,
         List<INamedTypeSymbol> callbackHolders,
@@ -584,15 +590,17 @@ public sealed class SwiftExportGenerator : IIncrementalGenerator
     }
 
     /// <summary>
-    /// Extracts static methods exported via assembly-level and class-level <c>[SwiftStatic]</c> attributes.
+    /// Extracts static methods and static events exported via assembly-level and class-level <c>[SwiftStatic]</c> attributes.
     /// </summary>
     /// <param name="compilation">The compilation whose assembly attributes are scanned.</param>
     /// <param name="staticHolders">Classes decorated with <c>[SwiftStatic]</c>.</param>
     /// <param name="symbolPrefix">The module-level C ABI symbol prefix.</param>
     /// <param name="registry">The type registry used to resolve signatures.</param>
     /// <param name="methods">The output collection receiving extracted methods.</param>
+    /// <param name="events">The output collection receiving extracted static events.</param>
     /// <param name="usedEntryPoints">Set of allocated C ABI entry point names to prevent collisions.</param>
     /// <param name="processedMethodSymbols">Set of already extracted method symbols to prevent duplicate exports.</param>
+    /// <param name="processedEventSymbols">Set of already extracted event symbols to prevent duplicate exports.</param>
     /// <param name="diagnostics">The diagnostic collector for reporting extraction errors.</param>
     private static void ExtractSwiftStaticExports(
         Compilation compilation,
@@ -635,6 +643,15 @@ public sealed class SwiftExportGenerator : IIncrementalGenerator
     /// <summary>
     /// Extracts static classes, static methods, and static events directly decorated with <c>[SwiftExport]</c>.
     /// </summary>
+    /// <param name="exportTargetTypes">Type symbols decorated with or containing <c>[SwiftExport]</c> members.</param>
+    /// <param name="symbolPrefix">The module-level C ABI symbol prefix.</param>
+    /// <param name="registry">The type registry used to resolve signatures.</param>
+    /// <param name="methods">The output collection receiving extracted methods.</param>
+    /// <param name="events">The output collection receiving extracted static events.</param>
+    /// <param name="usedEntryPoints">Set of allocated C ABI entry point names to prevent collisions.</param>
+    /// <param name="processedMethodSymbols">Set of already extracted method symbols to prevent duplicate exports.</param>
+    /// <param name="processedEventSymbols">Set of already extracted event symbols to prevent duplicate exports.</param>
+    /// <param name="diagnostics">The diagnostic collector for reporting extraction errors.</param>
     private static void ExtractDirectSwiftExports(
         List<INamedTypeSymbol> exportTargetTypes,
         string symbolPrefix,

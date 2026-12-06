@@ -120,6 +120,11 @@ internal sealed class TypeRegistry(DiagnosticCollector diagnostics)
     /// Pre-registers an exported <c>[SwiftProtocol]</c> reverse interface so subsequent type lookups resolve it as
     /// <see cref="SwiftTypeKind.CallbackInterface"/>.
     /// </summary>
+    /// <param name="cSharpFullName">The fully qualified C# interface name.</param>
+    /// <param name="swiftName">The exported Swift protocol name.</param>
+    /// <param name="location">
+    /// Source location reported if <paramref name="swiftName"/> collides with another exported type.
+    /// </param>
     public void RegisterCallbackInterfaceStub(string cSharpFullName, string swiftName, Location? location)
     {
         CheckSwiftNameCollision(swiftName, cSharpFullName, location);
@@ -131,6 +136,7 @@ internal sealed class TypeRegistry(DiagnosticCollector diagnostics)
     /// recording it as failed so downstream usages do not emit misleading secondary <c>DSW001</c> diagnostics
     /// or reference a non-existent proxy class.
     /// </summary>
+    /// <param name="cSharpFullName">The fully qualified C# interface name to unregister.</param>
     public void UnregisterCallbackInterfaceStub(string cSharpFullName)
     {
         _callbackInterfaceStubs.Remove(cSharpFullName);
@@ -140,6 +146,8 @@ internal sealed class TypeRegistry(DiagnosticCollector diagnostics)
     /// <summary>
     /// Returns whether <paramref name="cSharpFullName"/> is already registered as a <c>[SwiftObject]</c>.
     /// </summary>
+    /// <param name="cSharpFullName">The fully qualified C# type name to look up.</param>
+    /// <returns><see langword="true"/> if registered as a <c>[SwiftObject]</c>; otherwise, <see langword="false"/>.</returns>
     public bool IsRegisteredObject(string cSharpFullName) => _objectStubs.ContainsKey(cSharpFullName);
 
     /// <summary>
@@ -296,8 +304,8 @@ internal sealed class TypeRegistry(DiagnosticCollector diagnostics)
     }
 
     /// <summary>
-    /// Resolves a named type symbol across enums, generic collections/memory buffers, stateful object handles,
-    /// polymorphic unions, and user-defined DTOs.
+    /// Resolves a named type symbol across enums, delegates, generic collections/memory buffers, stateful object handles,
+    /// reverse callback interfaces, polymorphic unions, and user-defined DTOs.
     /// </summary>
     /// <param name="namedType">The named type symbol to resolve.</param>
     /// <param name="requireConstructible">Whether deserialization constructibility must be enforced.</param>
@@ -432,8 +440,8 @@ internal sealed class TypeRegistry(DiagnosticCollector diagnostics)
 
     /// <summary>
     /// Attempts to resolve supported generic BCL containers (<c>ReadOnlyMemory&lt;byte&gt;</c>,
-    /// <c>List&lt;T&gt;</c>/list interfaces, <c>HashSet&lt;T&gt;
-    /// </c>/set interfaces, and <c>Dictionary&lt;K, V&gt;</c>/dictionary interfaces).
+    /// <c>List&lt;T&gt;</c>/list interfaces, <c>HashSet&lt;T&gt;</c>/set interfaces,
+    /// and <c>Dictionary&lt;K, V&gt;</c>/dictionary interfaces).
     /// </summary>
     /// <param name="namedType">The generic type symbol to inspect.</param>
     /// <param name="requireConstructible">Whether nested element/key/value types must be constructible.</param>
@@ -1314,6 +1322,14 @@ internal sealed class TypeRegistry(DiagnosticCollector diagnostics)
     /// Resolves a .NET delegate type (<c>Action</c>, <c>Func</c>, or custom <c>delegate</c>) flowing from Swift to .NET,
     /// supporting synchronous and asynchronous (<c>Task</c>/<c>ValueTask</c>) signatures with optional <c>CancellationToken</c>.
     /// </summary>
+    /// <param name="delegateType">The Roslyn delegate type symbol to resolve.</param>
+    /// <param name="requireConstructible">
+    /// Must be <see langword="true"/> (delegates are only supported in Swift-to-.NET input positions).
+    /// </param>
+    /// <param name="location">Source location for diagnostics.</param>
+    /// <param name="contextName">Display name of the enclosing member.</param>
+    /// <param name="result">When this method returns <see langword="true"/>, contains the resolved delegate <see cref="TypeRef"/>.</param>
+    /// <returns><see langword="true"/> if the delegate signature is supported; otherwise, <see langword="false"/>.</returns>
     private bool TryResolveDelegateType(
         INamedTypeSymbol delegateType,
         bool requireConstructible,

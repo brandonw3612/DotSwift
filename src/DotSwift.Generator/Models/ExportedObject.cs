@@ -68,6 +68,26 @@ internal sealed record ExportedObject
     /// <summary>
     /// Initializes a new instance of the <see cref="ExportedObject"/> record.
     /// </summary>
+    /// <param name="cSharpFullName">The fully qualified C# type name.</param>
+    /// <param name="swiftName">The exported Swift class or protocol name.</param>
+    /// <param name="isInterface">Whether the .NET type is an interface.</param>
+    /// <param name="isAbstract">Whether the .NET type is abstract.</param>
+    /// <param name="hasExportedSubtypes">Whether another exported class inherits from this type.</param>
+    /// <param name="baseObjectSwiftName">The Swift name of the nearest exported ancestor class, if any.</param>
+    /// <param name="baseIsDisposable">Whether the exported base class already declares <c>dispose()</c>.</param>
+    /// <param name="implementedProtocols">The minimal exported Swift protocols conformed to or refined by this type.</param>
+    /// <param name="isDisposable">Whether the .NET type implements <see cref="System.IDisposable"/>.</param>
+    /// <param name="releaseEntryPoint">The C ABI entry point invoked by Swift <c>deinit</c> to release the handle.</param>
+    /// <param name="disposeEntryPoint">The C ABI entry point invoked by Swift <c>dispose()</c>, if disposable.</param>
+    /// <param name="runtimeTypeEntryPoint">The C ABI entry point returning a runtime subtype tag, if polymorphic.</param>
+    /// <param name="runtimeSubtypes">The ordered runtime subtype descriptors.</param>
+    /// <param name="constructors">The exported public constructors.</param>
+    /// <param name="properties">The exported public instance properties.</param>
+    /// <param name="instanceMethods">The exported public instance methods.</param>
+    /// <param name="staticMethods">The exported public static methods.</param>
+    /// <param name="instanceEvents">The exported public instance events.</param>
+    /// <param name="staticEvents">The exported public static events.</param>
+    /// <param name="docComment">Optional XML doc summary.</param>
     public ExportedObject(
         string cSharpFullName,
         string swiftName,

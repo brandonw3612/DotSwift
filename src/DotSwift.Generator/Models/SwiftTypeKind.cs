@@ -80,7 +80,7 @@ internal enum SwiftTypeKind
     /// <summary>Key-value map (<c>Dictionary&lt;K, V&gt;</c> / <c>[K: V]</c>).</summary>
     Dictionary,
 
-    /// <summary>User-defined .NET enum mapped to a raw-value Swift <c>enum</c>.</summary>
+    /// <summary>User-defined .NET enum mapped to an open <c>RawRepresentable</c> Swift <c>enum</c> or <c>OptionSet</c> (<c>[Flags]</c>).</summary>
     Enum,
 
     /// <summary>User-defined .NET data transfer object mapped to a Swift <c>struct</c>.</summary>

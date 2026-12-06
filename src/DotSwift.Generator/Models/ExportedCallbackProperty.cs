@@ -32,6 +32,18 @@ internal sealed record ExportedCallbackProperty
     /// <summary>Gets the optional plain-text XML documentation summary.</summary>
     public string? DocComment { get; }
 
+    /// <summary>
+    /// Initializes a new instance of the <see cref="ExportedCallbackProperty"/> record.
+    /// </summary>
+    /// <param name="cSharpName">The original C# property name.</param>
+    /// <param name="swiftName">The Swift <c>lowerCamelCase</c> property name.</param>
+    /// <param name="declaringInterfaceFullName">The fully qualified C# interface declaring this property.</param>
+    /// <param name="type">The resolved DotSwift type descriptor.</param>
+    /// <param name="exactCSharpType">The exact C# property type syntax for explicit interface implementation.</param>
+    /// <param name="getterMethodId">The sync dispatch ID for the getter, or <see langword="null"/> if write-only.</param>
+    /// <param name="setterMethodId">The sync dispatch ID for the setter, or <see langword="null"/> if read-only.</param>
+    /// <param name="isInherited">Whether the property is already declared on an exported ancestor protocol.</param>
+    /// <param name="docComment">Optional XML doc summary.</param>
     public ExportedCallbackProperty(
         string cSharpName,
         string swiftName,

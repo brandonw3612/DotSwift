@@ -133,6 +133,11 @@ internal static class SwiftObjectEmitter
         sb.AppendLine($"    func {SwiftFormatting.EscapeIdentifier(method.SwiftMethodName)}({swiftParams}){asyncClause} throws{returnClause}");
     }
 
+    /// <summary>
+    /// Emits a single protocol event requirement accepting a <c>BufferingPolicy</c> and returning <c>AsyncThrowingStream</c>.
+    /// </summary>
+    /// <param name="sb">The destination Swift source builder.</param>
+    /// <param name="exportedEvent">The instance event descriptor.</param>
     private static void EmitProtocolEventRequirement(StringBuilder sb, ExportedEventManifest exportedEvent)
     {
         string elementSwiftType = SwiftFormatting.FormatEventElementType(exportedEvent);
@@ -142,7 +147,7 @@ internal static class SwiftObjectEmitter
 
     /// <summary>
     /// Emits the <c>public extension &lt;Protocol&gt;</c> supplying default C ABI bridging implementations
-    /// for all protocol properties and methods as well as trailing default-parameter convenience overloads.
+    /// for all protocol properties, methods, and events as well as trailing default-parameter and zero-argument event convenience overloads.
     /// </summary>
     /// <param name="sb">The destination Swift source builder.</param>
     /// <param name="manifest">The export manifest.</param>
@@ -304,7 +309,7 @@ internal static class SwiftObjectEmitter
 
     /// <summary>
     /// Emits a public Swift <c>class</c> or <c>final class</c> for a stateful .NET class or abstract class,
-    /// preserving exported base-class inheritance, protocol conformances, constructors, properties, and methods.
+    /// preserving exported base-class inheritance, protocol conformances, constructors, properties, methods, and events.
     /// </summary>
     /// <param name="sb">The destination Swift source builder.</param>
     /// <param name="manifest">The export manifest.</param>
@@ -395,7 +400,8 @@ internal static class SwiftObjectEmitter
     }
 
     /// <summary>
-    /// Emits internal lock/handle storage, <c>_dotSwiftHandle</c> initializers, <c>_borrowHandle()</c>, and <c>deinit</c>
+    /// Emits internal lock/handle storage, <c>_dotSwiftHandle</c> initializers,
+    /// <c>_retainBorrowedHandle()</c>/<c>_releaseBorrowedHandle()</c>, and <c>deinit</c>
     /// tailored to whether the class is a root class, intermediate base class, or derived leaf class.
     /// </summary>
     /// <param name="sb">The destination Swift source builder.</param>
@@ -519,6 +525,12 @@ internal static class SwiftObjectEmitter
         sb.AppendLine("    }");
     }
 
+    /// <summary>
+    /// Emits Swift DocC comments for <paramref name="exportedObject"/>, appending an <c>- Important:</c> callout
+    /// explaining deterministic disposal semantics when the type implements <c>IDisposable</c>.
+    /// </summary>
+    /// <param name="sb">The destination Swift source builder.</param>
+    /// <param name="exportedObject">The object or protocol descriptor.</param>
     private static void EmitObjectDocComment(StringBuilder sb, ExportedObjectManifest exportedObject)
     {
         bool hasDoc = !string.IsNullOrWhiteSpace(exportedObject.Doc);

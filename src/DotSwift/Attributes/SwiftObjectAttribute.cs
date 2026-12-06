@@ -6,7 +6,7 @@ namespace DotSwift.Attributes;
 /// Interfaces are exported as Swift <c>protocol</c>s (stripping a leading <c>I</c> prefix by default);
 /// abstract classes and base classes preserve Swift inheritance;
 /// concrete leaf classes are emitted as <c>final class</c>.
-/// Public constructors, properties, instance methods, and static methods are exported automatically.
+/// Public constructors, properties, instance methods, static methods, and events are exported automatically.
 /// </summary>
 /// <param name="targetType">
 /// The .NET reference type (class, abstract class, or interface) to export as a stateful Swift object.
@@ -27,13 +27,13 @@ public sealed class SwiftObjectAttribute(Type targetType) : Attribute
     public string? Name { get; set; }
 
     /// <summary>
-    /// Gets or sets an optional allow-list of member names (methods and properties) to export.
+    /// Gets or sets an optional allow-list of member names (methods, properties, and events) to export.
     /// When omitted or empty, all eligible public members are exported.
     /// </summary>
     public string[]? Include { get; set; }
 
     /// <summary>
-    /// Gets or sets an optional deny-list of member names (methods and properties) to exclude from export.
+    /// Gets or sets an optional deny-list of member names (methods, properties, and events) to exclude from export.
     /// </summary>
     public string[]? Exclude { get; set; }
 }

@@ -14,6 +14,11 @@ internal static class SwiftCallbackEmitter
     /// <c>_dotSwiftBox_*</c> (creating a <c>&lt;prefix&gt;_callback_interface</c> vtable) and
     /// <c>_dotSwiftWrite_*</c> (serializing the vtable into binary wire payloads).
     /// </summary>
+    /// <param name="sb">The destination Swift source builder.</param>
+    /// <param name="manifest">The export manifest providing the C ABI symbol prefix.</param>
+    /// <param name="callbackInterface">The reverse callback interface manifest descriptor.</param>
+    /// <param name="catalog">Type catalog used during wire codec emission.</param>
+    /// <param name="tempId">Counter for unique temporary Swift variable names.</param>
     public static void EmitCallbackInterface(
         StringBuilder sb,
         ExportManifest manifest,
@@ -84,6 +89,14 @@ internal static class SwiftCallbackEmitter
     /// Emits Swift statements that box a Swift closure <paramref name="closureExpr"/> matching <paramref name="delegateType"/>
     /// into a <c>&lt;prefix&gt;_sync_callback</c> or <c>&lt;prefix&gt;_async_callback_handle</c> local variable <paramref name="targetVar"/>.
     /// </summary>
+    /// <param name="sb">The destination Swift source builder.</param>
+    /// <param name="manifest">The export manifest providing the C ABI symbol prefix.</param>
+    /// <param name="delegateType">The delegate type descriptor specifying parameters, return type, and async mode.</param>
+    /// <param name="closureExpr">The Swift expression evaluating to the closure to box.</param>
+    /// <param name="targetVar">The Swift local variable name receiving the boxed callback struct.</param>
+    /// <param name="indent">Leading whitespace indentation for emitted lines.</param>
+    /// <param name="catalog">Type catalog used during argument decoding and return encoding.</param>
+    /// <param name="tempId">Counter for unique temporary Swift variable names.</param>
     public static void EmitBoxDelegateStatements(
         StringBuilder sb,
         ExportManifest manifest,

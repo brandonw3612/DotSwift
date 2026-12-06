@@ -4,8 +4,9 @@ using DotSwift.Tool.Models;
 namespace DotSwift.Tool.Generators.Swift;
 
 /// <summary>
-/// Emits Swift wrapper functions for synchronous, <c>async throws</c>, and <c>AsyncThrowingStream</c> exported methods,
-/// along with shared parameter marshaling closures, wire writer initialization, and error-decoding helpers.
+/// Emits Swift wrapper functions for synchronous, <c>async throws</c>, pull-based <c>DotSwiftAsyncStream</c> methods,
+/// and push-based <c>AsyncThrowingStream</c> event subscriptions, along with shared parameter marshaling closures,
+/// wire writer initialization, callback boxing, and error-decoding helpers.
 /// </summary>
 internal static class SwiftMethodEmitter
 {
@@ -142,22 +143,16 @@ internal static class SwiftMethodEmitter
     }
 
     /// <summary>
-    /// Opens scoped pointer closures (<c>withUnsafeBufferPointer</c> for wire buffers and <c>withCString</c> for strings)
-    /// and populates <paramref name="callArgs"/> with the corresponding C ABI argument expressions.
+    /// Emits upfront boxing statements for top-level <c>Delegate</c> and <c>CallbackInterface</c> parameters,
+    /// returning a map from parameter index to its local boxed callback variable name.
     /// </summary>
     /// <param name="sb">The destination Swift source builder.</param>
-    /// <param name="parameters">The parameter list to marshal.</param>
-    /// <param name="wireWriterVars">Map of parameter indices to pre-encoded <c>DotSwiftWireWriter</c> variable names.</param>
-    /// <param name="borrowedObjectHandleVars">
-    /// Optional map of parameter indices to already borrowed object handle variables (used by async/stream methods);
-    /// when <see langword="null"/>, object handles are borrowed inline.
-    /// </param>
-    /// <param name="callArgs">Output list receiving C ABI argument expressions.</param>
-    /// <param name="indentLevel">Current 4-space indentation level, incremented for each opened closure.</param>
-    /// <param name="formatClosurePrefix">
-    /// Callback receiving <c>(openClosureCount, currentIndentLevel)</c> and returning the prefix placed before each closure expression.
-    /// </param>
-    /// <returns>The total number of opened closures that must later be closed via <see cref="CloseParameterClosures"/>.</returns>
+    /// <param name="manifest">The export manifest providing the C ABI symbol prefix.</param>
+    /// <param name="parameters">The parameter list to inspect for callback arguments.</param>
+    /// <param name="indent">Leading whitespace indentation.</param>
+    /// <param name="catalog">Type catalog used during callback wire codec emission.</param>
+    /// <param name="tempId">Counter for unique temporary Swift variable names.</param>
+    /// <returns>A map from parameter index to its boxed callback local variable name.</returns>
     public static Dictionary<int, string> EmitBoxCallbackParameters(
         StringBuilder sb,
         ExportManifest manifest,
@@ -195,6 +190,21 @@ internal static class SwiftMethodEmitter
         return callbackVars;
     }
 
+    /// <summary>
+    /// Opens scoped pointer closures (<c>withUnsafeBufferPointer</c> for wire buffers and <c>_dotSwiftWithUtf8Bytes</c> for strings)
+    /// and populates <paramref name="callArgs"/> with the corresponding C ABI argument expressions.
+    /// </summary>
+    /// <param name="sb">The destination Swift source builder.</param>
+    /// <param name="parameters">The parameter list to marshal.</param>
+    /// <param name="wireBufferExprs">Map of parameter indices to pre-encoded wire byte-array expressions.</param>
+    /// <param name="borrowedObjectHandleVars">Map of parameter indices to already borrowed object handle expressions.</param>
+    /// <param name="boxedCallbackVars">Optional map of parameter indices to boxed callback struct variable names.</param>
+    /// <param name="callArgs">Output list receiving C ABI argument expressions.</param>
+    /// <param name="indentLevel">Current 4-space indentation level, incremented for each opened closure.</param>
+    /// <param name="formatClosurePrefix">
+    /// Callback receiving <c>(openClosureCount, currentIndentLevel)</c> and returning the prefix placed before each closure expression.
+    /// </param>
+    /// <returns>The total number of opened closures that must later be closed via <see cref="CloseParameterClosures"/>.</returns>
     public static int OpenParameterClosures(
         StringBuilder sb,
         IReadOnlyList<ExportedParameterManifest> parameters,
@@ -305,11 +315,12 @@ internal static class SwiftMethodEmitter
     /// and Swift return value decoding for synchronous methods and object property getters.
     /// </summary>
     /// <param name="sb">The destination Swift source builder.</param>
-    /// <param name="manifest">The export manifest providing free-buffer and free-string entry points.</param>
+    /// <param name="manifest">The export manifest providing the free-buffer entry point.</param>
     /// <param name="returnType">The expected Swift return type descriptor.</param>
     /// <param name="cCall">The formatted C function call expression.</param>
     /// <param name="bodyIndent">Leading whitespace indentation for the call body.</param>
     /// <param name="noThrow">Whether unexpected .NET errors should trap with <c>fatalError</c> rather than throw.</param>
+    /// <param name="catalog">Type catalog used to check whether decoding the return payload can throw.</param>
     /// <param name="tempId">Counter for unique temporary Swift variable names.</param>
     public static void EmitSyncReturnHandling(
         StringBuilder sb,
@@ -537,6 +548,13 @@ internal static class SwiftMethodEmitter
     /// Emits a Swift subscription method returning <c>AsyncThrowingStream&lt;Element, Error&gt;</c>
     /// with a configurable <c>bufferingPolicy</c> forwarded to both Swift and the C# event channel.
     /// </summary>
+    /// <param name="sb">The destination Swift source builder.</param>
+    /// <param name="manifest">The export manifest providing runtime entry points.</param>
+    /// <param name="exportedEvent">The exported event descriptor.</param>
+    /// <param name="isInstance">Whether the event belongs to an instance object or protocol.</param>
+    /// <param name="catalog">Type catalog used during event payload decoding.</param>
+    /// <param name="tempId">Counter for unique temporary Swift variable names.</param>
+    /// <param name="protocolSelfTypeName">Optional Swift protocol name when emitting inside a protocol extension.</param>
     public static void EmitEventMethod(
         StringBuilder sb,
         ExportManifest manifest,
@@ -867,7 +885,7 @@ internal static class SwiftMethodEmitter
 
     /// <summary>
     /// Emits upfront scoped handle borrows into <paramref name="scopeVar"/> for top-level <c>Object</c> parameters
-    /// before entering an async continuation or stream closure so disposed handles fail immediately.
+    /// before entering an async continuation so disposed handles fail immediately.
     /// </summary>
     /// <param name="sb">The destination Swift source builder.</param>
     /// <param name="parameters">The method parameter list.</param>

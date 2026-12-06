@@ -7,7 +7,7 @@ namespace DotSwift.Generator.Analysis;
 
 /// <summary>
 /// Resolves inheritance and protocol conformance graphs for <c>[SwiftObject]</c> types, sorts them topologically
-/// (interfaces and base classes before derived types), and extracts deduplicated constructors, properties, and methods.
+/// (interfaces and base classes before derived types), and extracts deduplicated constructors, properties, methods, and events.
 /// </summary>
 internal static class ObjectHierarchyAnalyzer
 {
@@ -254,7 +254,7 @@ internal static class ObjectHierarchyAnalyzer
     }
 
     /// <summary>
-    /// Tracks properties and method signatures already supplied by exported ancestor classes and conformed protocols
+    /// Tracks properties, method signatures, and events already supplied by exported ancestor classes and conformed protocols
     /// so derived types avoid duplicate declarations while still disambiguating multi-protocol conflicts.
     /// </summary>
     private sealed class InheritedMemberLookup
@@ -808,6 +808,16 @@ internal static class ObjectHierarchyAnalyzer
     /// Extracts public instance events across <paramref name="scanTypes"/>, deduplicating inherited events
     /// while re-emitting events that collide across multiple conformed protocols.
     /// </summary>
+    /// <param name="spec">The target object specification.</param>
+    /// <param name="scanTypes">The types to scan for instance events.</param>
+    /// <param name="inherited">Inherited class and protocol member lookup.</param>
+    /// <param name="includedNames">Optional allow-list of member names.</param>
+    /// <param name="excludedNames">Optional deny-list of member names.</param>
+    /// <param name="symbolPrefix">The module-level C ABI symbol prefix.</param>
+    /// <param name="registry">The type registry for payload resolution.</param>
+    /// <param name="usedEntryPoints">Set of allocated C ABI entry points.</param>
+    /// <param name="diagnostics">The diagnostic collector for reporting extraction errors.</param>
+    /// <returns>The deterministically sorted array of exported instance events.</returns>
     private static ImmutableArray<ExportedEvent> ExtractInstanceEvents(
         ObjectSpec spec,
         List<INamedTypeSymbol> scanTypes,
@@ -858,6 +868,14 @@ internal static class ObjectHierarchyAnalyzer
     /// Extracts concrete public static events declared directly on a class or abstract class.
     /// Returns an empty array for interfaces.
     /// </summary>
+    /// <param name="spec">The target object specification.</param>
+    /// <param name="includedNames">Optional allow-list of member names.</param>
+    /// <param name="excludedNames">Optional deny-list of member names.</param>
+    /// <param name="symbolPrefix">The module-level C ABI symbol prefix.</param>
+    /// <param name="registry">The type registry for payload resolution.</param>
+    /// <param name="usedEntryPoints">Set of allocated C ABI entry points.</param>
+    /// <param name="diagnostics">The diagnostic collector for reporting extraction errors.</param>
+    /// <returns>The deterministically sorted array of exported static events.</returns>
     private static ImmutableArray<ExportedEvent> ExtractStaticEvents(
         ObjectSpec spec,
         HashSet<string>? includedNames,

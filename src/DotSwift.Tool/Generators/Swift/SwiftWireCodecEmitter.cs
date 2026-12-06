@@ -164,6 +164,7 @@ internal static class SwiftWireCodecEmitter
     /// <param name="targetVariable">The Swift local variable name to declare.</param>
     /// <param name="readerName">The Swift <c>DotSwiftWireReader</c> variable name.</param>
     /// <param name="indent">Leading whitespace indentation.</param>
+    /// <param name="catalog">Type catalog used to determine whether nested DTO/union reads can throw.</param>
     /// <param name="tempId">Counter for unique temporary Swift variable names.</param>
     /// <exception cref="NotSupportedException">Thrown when <paramref name="type"/> has an unrecognized kind.</exception>
     public static void EmitReadValue(

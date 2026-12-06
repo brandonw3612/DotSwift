@@ -305,6 +305,8 @@ internal static class ManifestEmitter
     /// <summary>
     /// Emits the JSON <c>"callbackInterfaces"</c> array property containing <c>[SwiftProtocol]</c> reverse-interface descriptors.
     /// </summary>
+    /// <param name="sb">The destination JSON builder.</param>
+    /// <param name="callbackInterfaces">The exported reverse callback interfaces to serialize.</param>
     private static void EmitCallbackInterfaces(StringBuilder sb, EquatableArray<ExportedCallbackInterface> callbackInterfaces)
     {
         sb.AppendLine("  \"callbackInterfaces\": [");
@@ -428,6 +430,9 @@ internal static class ManifestEmitter
     /// <summary>
     /// Emits a JSON array of exported event objects at the specified indentation level.
     /// </summary>
+    /// <param name="sb">The destination JSON builder.</param>
+    /// <param name="events">The exported events to serialize.</param>
+    /// <param name="indent">Leading whitespace indentation for each event entry.</param>
     private static void EmitEvents(StringBuilder sb, EquatableArray<ExportedEvent> events, string indent)
     {
         for (int i = 0; i < events.Length; i++)

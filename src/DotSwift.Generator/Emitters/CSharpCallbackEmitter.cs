@@ -14,6 +14,14 @@ internal static class CSharpCallbackEmitter
     /// Emits C# statements that wrap a blittable <c>DotSwiftSyncCallback</c> or <c>DotSwiftAsyncCallback</c>
     /// expression into a managed .NET delegate bound to local variable <paramref name="targetVariable"/>.
     /// </summary>
+    /// <param name="sb">The destination C# source builder.</param>
+    /// <param name="delegateType">The resolved delegate <see cref="TypeRef"/> descriptor.</param>
+    /// <param name="rawStructExpr">The C# expression producing the raw callback struct.</param>
+    /// <param name="targetVariable">The local variable name receiving the constructed managed delegate.</param>
+    /// <param name="indent">Leading whitespace indentation for emitted lines.</param>
+    /// <param name="codecIdsByFullName">Map from DTO/union full names to codec identifiers.</param>
+    /// <param name="callbackProxyNamesByFullName">Map from reverse callback interface full names to generated proxy class names.</param>
+    /// <param name="tempId">Counter for unique temporary variable names.</param>
     public static void EmitWrapDelegate(
         StringBuilder sb,
         TypeRef delegateType,
@@ -131,6 +139,11 @@ internal static class CSharpCallbackEmitter
     /// and forwarding all properties, synchronous methods, asynchronous methods, and <see cref="IDisposable.Dispose"/>
     /// across the C ABI back to the Swift implementation.
     /// </summary>
+    /// <param name="sb">The destination C# source builder.</param>
+    /// <param name="callbackInterface">The reverse callback interface descriptor.</param>
+    /// <param name="codecIdsByFullName">Map from DTO/union full names to codec identifiers.</param>
+    /// <param name="callbackProxyNamesByFullName">Map from reverse callback interface full names to generated proxy class names.</param>
+    /// <param name="tempId">Counter for unique temporary variable names.</param>
     public static void EmitCallbackInterfaceProxy(
         StringBuilder sb,
         ExportedCallbackInterface callbackInterface,

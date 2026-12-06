@@ -15,8 +15,9 @@ public static class SwiftCodeGenerator
     /// <summary>
     /// Generates split Swift source files keyed by relative path under <c>Sources/&lt;Module&gt;/</c>:
     /// <list type="bullet">
-    ///   <item><c>Runtime/DotSwiftWire.swift</c>, <c>Runtime/DotSwiftError.swift</c>, <c>Runtime/DotSwiftObject.swift</c>, <c>Runtime/DotSwiftAsync.swift</c></item>
+    ///   <item><c>Runtime/DotSwiftWire.swift</c>, <c>Runtime/DotSwiftError.swift</c>, <c>Runtime/DotSwiftObject.swift</c>, <c>Runtime/DotSwiftAsync.swift</c>, <c>Runtime/DotSwiftCallback.swift</c></item>
     ///   <item><c>Models/&lt;EnumDtoOrUnionName&gt;.swift</c></item>
+    ///   <item><c>Callbacks/&lt;ProtocolName&gt;.swift</c></item>
     ///   <item><c>Objects/&lt;ObjectName&gt;.swift</c></item>
     ///   <item><c>Exports/&lt;TypeName&gt;.swift</c></item>
     /// </list>

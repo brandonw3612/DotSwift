@@ -15,6 +15,7 @@ internal static class CSharpWireCodecEmitter
     /// <param name="sb">The destination C# source builder.</param>
     /// <param name="module">The exported module IR.</param>
     /// <param name="codecIdsByFullName">Map from fully qualified C# DTO/union type names to their sanitized codec suffixes.</param>
+    /// <param name="callbackProxyNamesByFullName">Map from reverse callback interface full names to generated proxy class names.</param>
     /// <param name="tempId">Monotonically increasing counter for unique temporary local variable names.</param>
     public static void EmitCodecClass(
         StringBuilder sb,
@@ -122,6 +123,7 @@ internal static class CSharpWireCodecEmitter
     /// <param name="sb">The destination C# source builder.</param>
     /// <param name="union">The exported union descriptor.</param>
     /// <param name="codecIdsByFullName">Map of DTO/union full names to codec identifiers.</param>
+    /// <param name="callbackProxyNamesByFullName">Map of reverse callback interface full names to generated proxy class names.</param>
     /// <param name="tempId">Counter for unique temporary variable names.</param>
     private static void EmitUnionCodecs(
         StringBuilder sb,
@@ -391,6 +393,7 @@ internal static class CSharpWireCodecEmitter
     /// <param name="readerName">The local or parameter name of the <c>DotSwiftWireReader</c>.</param>
     /// <param name="indent">Leading whitespace indentation for emitted lines.</param>
     /// <param name="codecIdsByFullName">Map of DTO/union full names to codec identifiers.</param>
+    /// <param name="callbackProxyNamesByFullName">Map of reverse callback interface full names to generated proxy class names.</param>
     /// <param name="tempId">Counter for unique temporary variable names.</param>
     public static void EmitReadValue(
         StringBuilder sb,

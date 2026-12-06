@@ -320,13 +320,15 @@ internal static class SwiftNaming
     }
 
     /// <summary>
-    /// Resolves the matching Swift dot-syntax enum case (for example, <c>.none</c>)
-    /// for an enum parameter default value.
+    /// Resolves the Swift default value expression for an enum parameter:
+    /// a dot-syntax member name (such as <c>.none</c>) when a declared member matches,
+    /// <c>[]</c> for zero on <c>[Flags]</c> enums without a zero constant,
+    /// or <c>EnumName(rawValue: literal)</c> for undeclared or combined raw values.
     /// </summary>
     /// <param name="parameter">The enum or nullable-enum parameter symbol.</param>
     /// <param name="defaultValue">The constant underlying integral default value.</param>
     /// <returns>
-    /// A Swift shorthand enum literal, or <see langword="null"/> if no matching enum member is found.
+    /// A Swift enum default expression, or <see langword="null"/> if the enum symbol or literal cannot be resolved.
     /// </returns>
     private static string? FormatSwiftEnumDefaultValue(IParameterSymbol parameter, object defaultValue)
     {

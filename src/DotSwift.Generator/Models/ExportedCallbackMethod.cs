@@ -41,6 +41,20 @@ internal sealed record ExportedCallbackMethod
     /// <summary>Gets a value indicating whether any parameter is a <see cref="SwiftTypeKind.CancellationToken"/>.</summary>
     public bool HasCancellationToken => Parameters.Any(p => p.Type.Kind == SwiftTypeKind.CancellationToken);
 
+    /// <summary>
+    /// Initializes a new instance of the <see cref="ExportedCallbackMethod"/> record.
+    /// </summary>
+    /// <param name="methodId">The sequential dispatch ID within the owning interface's sync or async dispatch table.</param>
+    /// <param name="cSharpName">The original C# method name.</param>
+    /// <param name="swiftName">The normalized Swift method name.</param>
+    /// <param name="declaringInterfaceFullName">The fully qualified C# interface declaring this method.</param>
+    /// <param name="isAsync">Whether the method returns <c>Task</c> or <c>ValueTask</c>.</param>
+    /// <param name="isValueTask">Whether the async method returns <c>ValueTask</c>/<c>ValueTask&lt;T&gt;</c>.</param>
+    /// <param name="isInherited">Whether the method is already declared on an exported ancestor protocol.</param>
+    /// <param name="returnType">The unwrapped return type descriptor.</param>
+    /// <param name="exactCSharpReturnType">The exact C# return type syntax for explicit interface implementation.</param>
+    /// <param name="parameters">The full C# parameter list.</param>
+    /// <param name="docComment">Optional XML doc summary.</param>
     public ExportedCallbackMethod(
         int methodId,
         string cSharpName,

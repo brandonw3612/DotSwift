@@ -139,16 +139,17 @@ for product in products {
     print(Formatting.formatPrice(price: product.price))
 }
 
-// Streaming via AsyncThrowingStream (cancels C# CancellationToken on early break)
+// Pull-based streaming via DotSwiftAsyncStream (lossless backpressure; cancels & disposes on early break)
 for try await count in CatalogService.watchStock(productId: products[0].id) {
     print("Stock update:", count)
     if count >= 3 { break }
 }
 
-// Stateful .NET object with automatic ARC deinit cleanup (or explicit dispose())
-let cart = try CartSession(userId: "u-42")
-_ = try cart.addItem(product: products[0])
-print("Items:", try cart.itemCount)
+// Stateful .NET object with deterministic disposal via use(_:) (or explicit dispose())
+try CartSession(userId: "u-42").use { cart in
+    _ = try cart.addItem(product: products[0])
+    print("Items:", try cart.itemCount)
+}
 ```
 
 ---
@@ -161,12 +162,12 @@ Export existing .NET types without modifying your business libraries (`using Dot
 
 | Attribute | Target | Options | Purpose |
 | --- | --- | --- | --- |
-| `[SwiftStatic(typeof(T))]` | Assembly, Class | `Name`, `Include`, `Exclude` | Exports public static methods of `T` as a Swift enum namespace. |
+| `[SwiftStatic(typeof(T))]` | Assembly, Class | `Name`, `Include`, `Exclude` | Exports public static methods and events of `T` as a Swift enum namespace. |
 | `[SwiftObject(typeof(T))]` | Assembly, Class | `Name`, `Include`, `Exclude` | Exports a class, abstract class, or interface as a stateful Swift reference type backed by a `GCHandle`. |
 | `[SwiftProtocol(typeof(T))]` | Assembly, Class, Interface | `Name` | Exports a .NET interface as a reverse Swift `protocol` that Swift `class`, `actor`, or `struct` types can implement and pass back into .NET (also supports parameterless `[SwiftProtocol]` directly on an interface). |
 | `[SwiftUnion(typeof(TBase), typeof(V1), ...)]` | Assembly, Class, Interface | `Name` | Exports a closed polymorphic DTO hierarchy as a Swift associated-value `enum`. |
-| `[SwiftExport]` | `public static` Class or Method | `Name`, `EntryPoint`, `NoThrow` | Directly exports a static class or individual static method from the Bridge project. |
-| `[SwiftIgnore]` | Property, Field, Constructor, Method | — | Excludes a member from Swift code generation and binary serialization (`[JsonIgnore]` is also honored). |
+| `[SwiftExport]` | `public static` Class, Method, or Event | `Name`, `EntryPoint`, `NoThrow` | Directly exports a static class, individual static method, or static event from the Bridge project. |
+| `[SwiftIgnore]` | Property, Field, Constructor, Method, Event | — | Excludes a member from Swift code generation and binary serialization (`[JsonIgnore]` is also honored). |
 
 ---
 
@@ -182,17 +183,17 @@ All complex types are marshaled across a zero-reflection, NativeAOT-safe little-
 | `int` / `uint` | `Int32` / `UInt32` | Blittable scalar |
 | `long` / `ulong` | `Int64` / `UInt64` | Blittable scalar |
 | `float` / `double` | `Float` / `Double` | Blittable scalar |
-| `string` | `String` | UTF-8 bridged with automatic native deallocation |
+| `string` | `String` | Length-prefixed UTF-8 bridged with automatic native deallocation (preserves embedded NULs) |
 | `byte[]`, `ReadOnlyMemory<byte>` | `Data` | Length-prefixed binary payload |
 | `Guid` | `UUID` | 16-byte RFC 4122 big-endian wire encoding |
 | `DateTime`, `DateTimeOffset` | `Date` | UTC 100ns ticks relative to Unix epoch |
 | `TimeSpan` | `TimeInterval` | Double seconds |
 | `decimal` | `Decimal` | Lossless base-10 invariant encoding |
-| `Uri` | `URL` | UTF-8 URI representation |
+| `Uri` | `URL` | Percent-encoded UTF-8 URI representation (throws `DotSwiftError` on invalid URLs) |
 | `enum` (`sbyte`..`ulong`) | `enum: RawRepresentable` / `OptionSet` | `[Flags]` maps to Swift `OptionSet`; regular enums include a lossless `unknown(RawValue)` fallback case (preserving `default(T)` and undeclared values) and support duplicate aliases and full `ulong` range |
 | `T?` (nullable value or reference) | `T?` | Optional presence byte + payload |
-| `T[]`, `List<T>`, `IList<T>`, `IReadOnlyList<T>`, `IEnumerable<T>` | `[T]` | Ordered sequence |
-| `HashSet<T>`, `IReadOnlySet<T>` | `Set<T>` | Unordered unique set |
+| `T[]`, `List<T>`, `IList<T>`, `IReadOnlyList<T>`, `ICollection<T>`, `IReadOnlyCollection<T>`, `IEnumerable<T>` | `[T]` | Ordered sequence |
+| `HashSet<T>`, `ISet<T>`, `IReadOnlySet<T>` | `Set<T>` | Unordered unique set |
 | `Dictionary<K, V>`, `IDictionary<K, V>`, `IReadOnlyDictionary<K, V>` | `[K: V]` | Key-value map |
 | `record`, `class`, `struct` DTOs | `public struct` | Supports closed generic DTOs (e.g. `PagedResult<Album>` → `PagedResultOfAlbum`) and automatic SwiftUI `Identifiable` synthesis when an `id` field is present |
 | `Action<...>`, `Func<...>`, custom `delegate` | `@escaping @Sendable (...) [async] throws -> R` | Sync & async (`Task`/`ValueTask`) Swift closures passed to .NET with ARC lifetime management, `CancellationToken` bridging, and `DotSwiftException` error propagation |
@@ -218,16 +219,17 @@ Non-invasively expose stateful .NET classes, abstract base classes, and interfac
 - **Interfaces** become Swift `protocol`s (automatically stripping a leading `I` prefix, e.g. `IAlbumStore` → `AlbumStore`), complete with default-argument overloads and multi-interface conflict disambiguation.
 - **Abstract classes and base classes** preserve Swift class inheritance; concrete leaf classes are emitted as `final class`.
 - **Polymorphic runtime wrapping**: objects returned as a base class or protocol are inspected on the .NET side and wrapped as their most-derived exported Swift subclass, so Swift `as?` downcasting works out of the box.
-- **Full member support**: public constructors (`init(...) throws`), readable/writable properties (throwing getters/setters), instance methods, static factory methods, and async/streaming members.
+- **Full member support**: public constructors (`init(...) throws`), readable/writable properties (throwing getters/setters), instance methods, static factory methods, async/streaming members, and instance/static C# events.
 - **Lifecycle & Deterministic Disposal**: Swift `deinit` only frees the .NET `GCHandle` and never automatically calls `IDisposable.Dispose()` (avoiding premature disposal of shared, callback-passed, or .NET-retained instances). `IDisposable` types conform to `DotSwiftDisposable`, exposing both an explicit throwing `dispose()` method and C# `using`-style `use(_:)` helpers (sync & async).
 
 ---
 
-### Async, Cooperative Cancellation & Streaming
+### Async, Cooperative Cancellation, Streaming & Events
 
 - **`Task`, `Task<T>`, `ValueTask`, `ValueTask<T>`** bridge directly to Swift `async throws` functions. Trailing `Async` suffixes are normalized cleanly in Swift method names (e.g. `FetchAlbumsAsync` → `fetchAlbums`).
 - **`CancellationToken`** bridges automatically via Swift's `withTaskCancellationHandler` — cancelling a Swift `Task` triggers the underlying .NET `CancellationTokenSource` and maps `OperationCanceledException` to Swift `CancellationError`.
-- **`IAsyncEnumerable<T>`** bridges to Swift `AsyncThrowingStream<T, Error>`. Breaking out of a `for try await` loop early or cancelling the consuming task automatically cancels the .NET enumerator.
+- **`IAsyncEnumerable<T>`** bridges to pull-based Swift **`DotSwiftAsyncStream<T>`** (`AsyncSequence`, `Sendable`) with lossless demand-driven backpressure and repeated iteration support. Breaking out of a `for try await` loop early or cancelling the consuming task immediately cancels and asynchronously disposes (`DisposeAsync`) the .NET enumerator.
+- **C# `event`s (`EventHandler`, `EventHandler<T>`, `Action<...>`, custom delegates)** export as push-based Swift **`AsyncThrowingStream<Element, Error>`** subscription methods with configurable `BufferingPolicy` (forwarded to both Swift and a bounded/unbounded .NET `Channel<T>`), automatically unsubscribing (`-=`) on early break or cancellation.
 - All generated Swift types and concurrency boxes compile cleanly under **Swift 5/6 strict concurrency checking (`-strict-concurrency=complete`)**.
 
 ---
@@ -261,7 +263,7 @@ Pass Swift closures and Swift-implemented protocols back into .NET with full Swi
 ### Roslyn Incremental Caching & Fast Builds
 
 - **Pure-value incremental caching**: The Roslyn source generator strips all `Compilation`, `ISymbol`, `SyntaxNode`, and `Location` references before caching using `record` IR models and `EquatableArray<T>`. Editing method bodies or unrelated files hits Roslyn's cache directly with zero regeneration overhead.
-- **Incremental Swift file sync**: Generated Swift sources are organized into `Runtime/`, `Models/`, `Objects/`, and `Exports/` and only rewritten when file contents actually change, preserving Xcode incremental build timestamps.
+- **Incremental Swift file sync**: Generated Swift sources are organized into `Runtime/`, `Models/`, `Callbacks/`, `Objects/`, and `Exports/` and only rewritten when file contents actually change, preserving Xcode incremental build timestamps.
 - **Automatic `.dSYM` bundling**: Adjacent `.dSYM` bundles produced during NativeAOT publish are automatically attached to the generated `XCFramework`.
 
 ---
@@ -313,7 +315,7 @@ Same-platform architecture slices are merged automatically with `lipo`, adjacent
 | Code | Description |
 | --- | --- |
 | `DSW001` | Exported signature or DTO member uses an unsupported .NET type. |
-| `DSW002` | Type or method marked with `[SwiftExport]` is not `public static`. |
+| `DSW002` | Type, method, or event marked with `[SwiftExport]` is not `public static`. |
 | `DSW003` | Input DTO or union variant flowing from Swift to .NET cannot be constructed in C# (requires a matching public constructor or parameterless constructor with settable members). |
 | `DSW004` | Multiple exported .NET types map to the same Swift type name (use `Name = "..."` to disambiguate). |
 | `DSW005` | Parameter uses an unsupported `ref` or `out` modifier (only by-value and `in` parameters are supported). |

@@ -23,6 +23,10 @@ internal sealed record ExportedEventParameter
     /// <summary>
     /// Initializes a new instance of the <see cref="ExportedEventParameter"/> record.
     /// </summary>
+    /// <param name="cSharpName">The C# parameter name declared on the event delegate.</param>
+    /// <param name="swiftLabel">Optional Swift tuple element label for multi-parameter custom delegates.</param>
+    /// <param name="type">The resolved DotSwift type descriptor.</param>
+    /// <param name="isInParameter">Whether the parameter uses the <c>in</c> modifier.</param>
     public ExportedEventParameter(
         string cSharpName,
         string? swiftLabel,

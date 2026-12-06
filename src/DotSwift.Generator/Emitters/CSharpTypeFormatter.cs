@@ -54,6 +54,8 @@ internal static class CSharpTypeFormatter
     /// Formats <paramref name="type"/> preserving exact declared .NET interface collection types
     /// (such as <c>IReadOnlyList&lt;T&gt;</c>) required for invariant generic type arguments like <c>Task&lt;T&gt;</c>.
     /// </summary>
+    /// <param name="type">The resolved type descriptor.</param>
+    /// <returns>The exact C# type syntax.</returns>
     public static string FormatExactCSharpType(TypeRef type) => type.Kind switch
     {
         SwiftTypeKind.Optional => $"{FormatExactCSharpType(type.ElementType!)}?",
@@ -73,8 +75,10 @@ internal static class CSharpTypeFormatter
             : ToAbiScalarType(type);
 
     /// <summary>
-    /// Maps a non-wire <paramref name="type"/> to its blittable C ABI scalar type
-    /// (<c>byte*</c> for strings, <c>byte</c> for booleans, <c>nint</c> for object handles, or underlying primitive for enums).
+    /// Maps a non-wire <paramref name="type"/> to its blittable C ABI scalar or callback-struct type
+    /// (<c>byte*</c> for C strings, <c>byte</c> for booleans, <c>nint</c> for object handles,
+    /// <c>DotSwiftSyncCallback</c>/<c>DotSwiftAsyncCallback</c>/<c>DotSwiftCallbackInterface</c> for callbacks,
+    /// or the underlying primitive for enums).
     /// </summary>
     /// <param name="type">The resolved scalar type descriptor.</param>
     /// <returns>The blittable C# scalar type syntax.</returns>
