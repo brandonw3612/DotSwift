@@ -123,7 +123,7 @@ internal static class SwiftObjectEmitter
 
         if (method.IsStream)
         {
-            sb.AppendLine($"    func {SwiftFormatting.EscapeIdentifier(method.SwiftMethodName)}({swiftParams}) -> AsyncThrowingStream<{SwiftFormatting.ToSwiftType(method.ReturnType)}, Error>");
+            sb.AppendLine($"    func {SwiftFormatting.EscapeIdentifier(method.SwiftMethodName)}({swiftParams}) -> DotSwiftAsyncStream<{SwiftFormatting.ToSwiftType(method.ReturnType)}>");
             return;
         }
 
@@ -245,7 +245,7 @@ internal static class SwiftObjectEmitter
 
             if (method.IsStream)
             {
-                sb.AppendLine($"    func {escapedMethodName}({shortParams}) -> AsyncThrowingStream<{SwiftFormatting.ToSwiftType(method.ReturnType)}, Error> {{");
+                sb.AppendLine($"    func {escapedMethodName}({shortParams}) -> DotSwiftAsyncStream<{SwiftFormatting.ToSwiftType(method.ReturnType)}> {{");
                 sb.AppendLine($"        return {callExpression}");
                 sb.AppendLine("    }");
             }

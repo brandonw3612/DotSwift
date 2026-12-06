@@ -408,14 +408,14 @@ internal static class SwiftMethodEmitter
     }
 
     /// <summary>
-    /// Emits a Swift function returning <c>AsyncThrowingStream&lt;T, Error&gt;</c> backed by <c>_DotSwiftStreamBox</c>
-    /// and optional <c>continuation.onTermination</c> cancellation forwarding.
+    /// Emits a Swift function returning a pull-based <c>DotSwiftAsyncStream&lt;T&gt;</c> backed by a
+    /// lazily created .NET <c>IAsyncEnumerator&lt;T&gt;</c> with lossless demand-driven backpressure.
     /// </summary>
     /// <param name="sb">The destination Swift source builder.</param>
     /// <param name="manifest">The export manifest.</param>
     /// <param name="method">The streaming method descriptor.</param>
     /// <param name="isInstance">Whether the method is an instance member.</param>
-    /// <param name="catalog">Type catalog used to determine if setup can throw.</param>
+    /// <param name="catalog">Type catalog used during parameter encoding and item decoding.</param>
     /// <param name="tempId">Counter for unique temporary variable names.</param>
     /// <param name="protocolSelfTypeName">Optional Swift protocol name when emitting inside a protocol extension.</param>
     private static void EmitStreamMethod(
@@ -430,96 +430,105 @@ internal static class SwiftMethodEmitter
         bool includeDefaults = protocolSelfTypeName is null;
         string swiftParams = string.Join(", ", method.Parameters.Select(p => SwiftFormatting.FormatParameter(p, includeDefaults)));
         string elementSwiftType = SwiftFormatting.ToSwiftType(method.ReturnType);
+        string bufferType = $"{manifest.SymbolPrefix}_buffer";
         string asyncCallbackType = $"{manifest.SymbolPrefix}_async_callback";
         string modifier = GetMethodModifier(isInstance, protocolSelfTypeName);
-        bool setupCanThrow = isInstance || method.Parameters.Any(p => catalog.TypeWriteCanThrow(p.Type));
-        int baseIndentLevel = setupCanThrow ? 4 : 3;
-        string baseIndent = new(' ', baseIndentLevel * 4);
+
+        string createEnumEp = string.IsNullOrEmpty(manifest.StreamCreateEnumeratorEntryPoint)
+            ? $"{manifest.SymbolPrefix}_stream_create_enumerator"
+            : manifest.StreamCreateEnumeratorEntryPoint;
+        string moveNextEp = string.IsNullOrEmpty(manifest.StreamMoveNextEntryPoint)
+            ? $"{manifest.SymbolPrefix}_stream_move_next"
+            : manifest.StreamMoveNextEntryPoint;
+        string cancelEnumEp = string.IsNullOrEmpty(manifest.StreamCancelEnumeratorEntryPoint)
+            ? $"{manifest.SymbolPrefix}_stream_cancel_enumerator"
+            : manifest.StreamCancelEnumeratorEntryPoint;
+        string disposeEnumEp = string.IsNullOrEmpty(manifest.StreamDisposeEnumeratorEntryPoint)
+            ? $"{manifest.SymbolPrefix}_stream_dispose_enumerator"
+            : manifest.StreamDisposeEnumeratorEntryPoint;
+        string releaseStreamEp = string.IsNullOrEmpty(manifest.StreamReleaseEntryPoint)
+            ? $"{manifest.SymbolPrefix}_stream_release"
+            : manifest.StreamReleaseEntryPoint;
 
         SwiftFormatting.EmitDocComment(sb, method.Doc, "    ");
-        sb.AppendLine($"    {modifier} {SwiftFormatting.EscapeIdentifier(method.SwiftMethodName)}({swiftParams}) -> AsyncThrowingStream<{elementSwiftType}, Error> {{");
-        sb.AppendLine($"        return AsyncThrowingStream<{elementSwiftType}, Error> {{ continuation in");
-        if (setupCanThrow)
-        {
-            sb.AppendLine("            do {");
-            sb.AppendLine($"{baseIndent}let __borrowScope = _DotSwiftBorrowScope()");
-            sb.AppendLine($"{baseIndent}defer {{ __borrowScope.releaseAll() }}");
-        }
+        sb.AppendLine($"    {modifier} {SwiftFormatting.EscapeIdentifier(method.SwiftMethodName)}({swiftParams}) -> DotSwiftAsyncStream<{elementSwiftType}> {{");
+        sb.AppendLine("        do {");
 
         if (isInstance)
         {
-            sb.AppendLine($"{baseIndent}let __selfHandle = {SwiftFormatting.FormatScopeSelfBorrowExpression("__borrowScope", protocolSelfTypeName)}");
+            sb.AppendLine($"            let __selfLease = {SwiftFormatting.FormatSelfBorrowLeaseExpression(protocolSelfTypeName)}");
+            sb.AppendLine("            defer { __selfLease.release() }");
         }
 
-        var borrowedObjects = setupCanThrow
-            ? EmitBorrowObjectParametersIntoScope(sb, method.Parameters, baseIndent, "__borrowScope")
-            : new Dictionary<int, string>();
-        var wireBufferExprs = EmitWireWriters(
-            sb,
-            method.Parameters,
-            baseIndent,
-            wrapThrowingWritesWithFatalError: false,
-            catalog,
-            ref tempId,
-            adoptIntoScopeVar: setupCanThrow ? "__borrowScope" : null);
-        var boxedCallbacks = EmitBoxCallbackParameters(sb, manifest, method.Parameters, baseIndent, catalog, ref tempId);
+        var borrowedObjects = EmitBorrowObjectParameterLeases(sb, method.Parameters, "            ");
+        var wireBufferExprs = EmitWireWriters(sb, method.Parameters, "            ", wrapThrowingWritesWithFatalError: false, catalog, ref tempId);
+        var boxedCallbacks = EmitBoxCallbackParameters(sb, manifest, method.Parameters, "            ", catalog, ref tempId);
+        sb.AppendLine($"            var __err = {bufferType}(data: nil, length: 0)");
 
-        var keepAliveItems = new List<string>();
-        if (isInstance) keepAliveItems.Add("self");
-        EmitCancellationHandleInit(sb, manifest, baseIndent);
-        keepAliveItems.Add("__cancel");
-        AppendBorrowedObjectKeepAlives(keepAliveItems, method.Parameters, borrowedObjects);
-
-        string keepAliveArg = FormatKeepAliveArg(keepAliveItems);
-        sb.AppendLine($"{baseIndent}let __box = _DotSwiftStreamBox<{elementSwiftType}>(continuation: continuation{keepAliveArg}) {{ __data, __len in");
-        sb.AppendLine($"{baseIndent}    var __reader = DotSwiftWireReader(data: __data, length: __len)");
-        SwiftWireCodecEmitter.EmitReadValue(sb, method.ReturnType, "__decoded", "__reader", baseIndent + "    ", catalog, ref tempId);
-        sb.AppendLine($"{baseIndent}    return __decoded");
-        sb.AppendLine($"{baseIndent}}}");
-        sb.AppendLine($"{baseIndent}continuation.onTermination = {{ [weak __box] _ in");
-        sb.AppendLine($"{baseIndent}    __box?.markTerminated()");
-        sb.AppendLine($"{baseIndent}    __cancel.cancel()");
-        sb.AppendLine($"{baseIndent}}}");
-        sb.AppendLine($"{baseIndent}let __ctx = Unmanaged.passRetained(__box).toOpaque()");
-        sb.AppendLine($"{baseIndent}let __cb: {asyncCallbackType} = {{ rawCtx, status, buf in");
-        sb.AppendLine($"{baseIndent}    defer {{ {manifest.FreeBufferEntryPoint}(buf) }}");
-        sb.AppendLine($"{baseIndent}    guard let rawCtx = rawCtx else {{ return }}");
-        sb.AppendLine($"{baseIndent}    if status == 0 {{");
-        sb.AppendLine($"{baseIndent}        let box = Unmanaged<_DotSwiftStreamBox<{elementSwiftType}>>.fromOpaque(rawCtx).takeUnretainedValue()");
-        sb.AppendLine($"{baseIndent}        box.onItem(data: buf.data, length: buf.length)");
-        sb.AppendLine($"{baseIndent}    }} else {{");
-        sb.AppendLine($"{baseIndent}        let box = Unmanaged<_DotSwiftStreamBox<{elementSwiftType}>>.fromOpaque(rawCtx).takeRetainedValue()");
-        sb.AppendLine($"{baseIndent}        box.onFinish(status: status, data: buf.data, length: buf.length)");
-        sb.AppendLine($"{baseIndent}    }}");
-        sb.AppendLine($"{baseIndent}}}");
-
-        int indentLevel = baseIndentLevel;
+        int indentLevel = 3;
         var callArgs = new List<string>();
-        if (isInstance) callArgs.Add("__selfHandle");
+        if (isInstance) callArgs.Add("__selfLease.pointer");
+        bool hasClosures = method.Parameters.Any(p => p.Type.UsesBinaryWire || p.Type.Kind == "String");
+
+        if (hasClosures)
+        {
+            sb.Append("            let __rawHandle: UnsafeMutableRawPointer = try ");
+        }
 
         int openClosures = OpenParameterClosures(
             sb,
             method.Parameters,
             wireBufferExprs,
-            borrowedObjects,
-            boxedCallbacks,
+            borrowedObjectHandleVars: borrowedObjects,
+            boxedCallbackVars: boxedCallbacks,
             callArgs,
             ref indentLevel,
-            (_, level) => new string(' ', level * 4));
+            (openCount, level) => openCount == 0 ? string.Empty : $"{new string(' ', level * 4)}return try ");
 
-        callArgs.Add("__cancel.pointer");
-        callArgs.Add("__ctx");
-        callArgs.Add("__cb");
+        callArgs.Add("&__err");
 
-        sb.AppendLine($"{new string(' ', indentLevel * 4)}{method.EntryPoint}({string.Join(", ", callArgs)})");
-        CloseParameterClosures(sb, openClosures, ref indentLevel);
+        string bodyIndent = new(' ', indentLevel * 4);
+        sb.AppendLine($"{bodyIndent}let __ptr = {method.EntryPoint}({string.Join(", ", callArgs)})");
+        EmitSyncErrorCheck(
+            sb,
+            manifest,
+            bodyIndent,
+            noThrow: false,
+            cleanupStatementOnError: $"if let __p = __ptr {{ {releaseStreamEp}(__p) }}");
+        sb.AppendLine($"{bodyIndent}guard let __validPtr = __ptr else {{");
+        sb.AppendLine($"{bodyIndent}    throw DotSwiftError(typeName: \"System.NullReferenceException\", message: \"Stream method '{method.SwiftMethodName}' returned null handle.\")");
+        sb.AppendLine($"{bodyIndent}}}");
 
-        if (setupCanThrow)
+        string handleVar = hasClosures ? "__rawHandle" : "__validPtr";
+        if (hasClosures)
         {
-            sb.AppendLine("            } catch {");
-            sb.AppendLine("                continuation.finish(throwing: error)");
-            sb.AppendLine("            }");
+            sb.AppendLine($"{bodyIndent}return __validPtr");
+            CloseParameterClosures(sb, openClosures, ref indentLevel);
         }
+
+        sb.AppendLine($"            let __storage = _DotSwiftStreamStorage<{elementSwiftType}>(");
+        sb.AppendLine($"                streamHandle: {handleVar},");
+        sb.AppendLine($"                createEnumerator: {{ {createEnumEp}($0) }},");
+        sb.AppendLine("                moveNext: { __enumHandle, __reqCtx in");
+        sb.AppendLine($"                    let __cb: {asyncCallbackType} = {{ rawCtx, status, buf in");
+        sb.AppendLine($"                        defer {{ {manifest.FreeBufferEntryPoint}(buf) }}");
+        sb.AppendLine("                        guard let rawCtx = rawCtx else { return }");
+        sb.AppendLine($"                        let req = Unmanaged<_DotSwiftPullRequest<{elementSwiftType}>>.fromOpaque(rawCtx).takeRetainedValue()");
+        sb.AppendLine("                        req.complete(status: status, data: buf.data, length: buf.length)");
+        sb.AppendLine("                    }");
+        sb.AppendLine($"                    {moveNextEp}(__enumHandle, __reqCtx, __cb)");
+        sb.AppendLine("                },");
+        sb.AppendLine($"                cancelEnumerator: {{ {cancelEnumEp}($0) }},");
+        sb.AppendLine($"                disposeEnumerator: {{ {disposeEnumEp}($0) }},");
+        sb.AppendLine($"                releaseStream: {{ {releaseStreamEp}($0) }}");
+        sb.AppendLine("            ) { __data, __len in");
+        sb.AppendLine("                var __reader = DotSwiftWireReader(data: __data, length: __len)");
+        SwiftWireCodecEmitter.EmitReadValue(sb, method.ReturnType, "__decoded", "__reader", "                ", catalog, ref tempId);
+        sb.AppendLine("                return __decoded");
+        sb.AppendLine("            }");
+        sb.AppendLine($"            return DotSwiftAsyncStream<{elementSwiftType}>(storage: __storage)");
+        sb.AppendLine("        } catch {");
+        sb.AppendLine($"            return DotSwiftAsyncStream<{elementSwiftType}>(storage: _DotSwiftStreamStorage<{elementSwiftType}>(setupError: error))");
         sb.AppendLine("        }");
         sb.AppendLine("    }");
     }

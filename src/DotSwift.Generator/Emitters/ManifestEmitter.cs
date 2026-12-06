@@ -35,6 +35,11 @@ internal static class ManifestEmitter
         sb.AppendLine($"  \"cancelCreateEntryPoint\": {QuoteJson(module.CancelCreateEntryPoint)},");
         sb.AppendLine($"  \"cancelTriggerEntryPoint\": {QuoteJson(module.CancelTriggerEntryPoint)},");
         sb.AppendLine($"  \"cancelReleaseEntryPoint\": {QuoteJson(module.CancelReleaseEntryPoint)},");
+        sb.AppendLine($"  \"streamCreateEnumeratorEntryPoint\": {QuoteJson(module.StreamCreateEnumeratorEntryPoint)},");
+        sb.AppendLine($"  \"streamMoveNextEntryPoint\": {QuoteJson(module.StreamMoveNextEntryPoint)},");
+        sb.AppendLine($"  \"streamCancelEnumeratorEntryPoint\": {QuoteJson(module.StreamCancelEnumeratorEntryPoint)},");
+        sb.AppendLine($"  \"streamDisposeEnumeratorEntryPoint\": {QuoteJson(module.StreamDisposeEnumeratorEntryPoint)},");
+        sb.AppendLine($"  \"streamReleaseEntryPoint\": {QuoteJson(module.StreamReleaseEntryPoint)},");
 
         EmitEnums(sb, module.Enums);
         EmitDtos(sb, module.Dtos);

@@ -154,7 +154,26 @@ internal static class CSharpBridgeEmitter
             sb.AppendLine("    public static void __CancelRelease(nint handle) => global::DotSwift.Runtime.DotSwiftCancellation.Release(handle);");
         }
 
-        if (module.HasAnyAsyncMethods || module.HasAnyStreamMethods || module.HasAnyEvents)
+        if (module.HasAnyStreamMethods)
+        {
+            sb.AppendLine();
+            sb.AppendLine($"    [UnmanagedCallersOnly(EntryPoint = \"{module.StreamCreateEnumeratorEntryPoint}\")]");
+            sb.AppendLine("    public static nint __StreamCreateEnumerator(nint streamHandle) => global::DotSwift.Runtime.DotSwiftPullStream.CreateEnumerator(streamHandle);");
+            sb.AppendLine();
+            sb.AppendLine($"    [UnmanagedCallersOnly(EntryPoint = \"{module.StreamMoveNextEntryPoint}\")]");
+            sb.AppendLine("    public static void __StreamMoveNext(nint enumeratorHandle, nint requestContext, nint callbackPtr) => global::DotSwift.Runtime.DotSwiftPullStream.MoveNext(enumeratorHandle, requestContext, callbackPtr);");
+            sb.AppendLine();
+            sb.AppendLine($"    [UnmanagedCallersOnly(EntryPoint = \"{module.StreamCancelEnumeratorEntryPoint}\")]");
+            sb.AppendLine("    public static void __StreamCancelEnumerator(nint enumeratorHandle) => global::DotSwift.Runtime.DotSwiftPullStream.CancelEnumerator(enumeratorHandle);");
+            sb.AppendLine();
+            sb.AppendLine($"    [UnmanagedCallersOnly(EntryPoint = \"{module.StreamDisposeEnumeratorEntryPoint}\")]");
+            sb.AppendLine("    public static void __StreamDisposeEnumerator(nint enumeratorHandle) => global::DotSwift.Runtime.DotSwiftPullStream.DisposeEnumerator(enumeratorHandle);");
+            sb.AppendLine();
+            sb.AppendLine($"    [UnmanagedCallersOnly(EntryPoint = \"{module.StreamReleaseEntryPoint}\")]");
+            sb.AppendLine("    public static void __StreamRelease(nint streamHandle) => global::DotSwift.Runtime.DotSwiftPullStream.Release(streamHandle);");
+        }
+
+        if (module.HasAnyAsyncMethods || module.HasAnyEvents)
         {
             sb.AppendLine();
             sb.AppendLine("    private static unsafe void __InvokeAsyncCallback(nint callbackPtr, nint context, byte status, global::DotSwift.Wire.DotSwiftBuffer payload)");
@@ -173,7 +192,7 @@ internal static class CSharpBridgeEmitter
             sb.AppendLine("    }");
         }
 
-        if (module.HasAnyStreamMethods || module.HasAnyEvents)
+        if (module.HasAnyEvents)
         {
             sb.AppendLine();
             sb.AppendLine("    private static void __ReportStreamError(nint callbackPtr, nint context, global::System.Exception ex)");
@@ -562,49 +581,65 @@ internal static class CSharpBridgeEmitter
         Dictionary<string, string> callbackProxyNamesByFullName,
         ref int tempId)
     {
-        EmitCallbackMethodEntryPoint(
+        var abiParams = BuildAbiParameters(method.Parameters, hasSelf: instanceOwnerType is not null);
+        abiParams.Add("global::DotSwift.Wire.DotSwiftBuffer* __error");
+
+        string exactElementType = CSharpTypeFormatter.FormatExactCSharpType(method.ReturnType);
+        string serializerName = $"__SerializeStreamItem_{exportIndex}";
+
+        sb.AppendLine($"    [UnmanagedCallersOnly(EntryPoint = \"{method.EntryPoint}\")]");
+        sb.AppendLine($"    public static unsafe nint __Export_{exportIndex}({string.Join(", ", abiParams)})");
+        sb.AppendLine("    {");
+        sb.AppendLine("        try");
+        sb.AppendLine("        {");
+
+        if (instanceOwnerType is not null)
+        {
+            sb.AppendLine($"            var __selfObj = ({instanceOwnerType})global::DotSwift.Runtime.DotSwiftObjectHandle.GetTarget(__self, \"{instanceOwnerType}\");");
+        }
+
+        var callArgs = EmitDecodeParameters(
             sb,
-            method,
-            exportIndex,
-            instanceOwnerType,
-            runnerName: $"__RunStream_{exportIndex}",
-            errorReporterName: "__ReportStreamError",
+            method.Parameters,
+            indent: "            ",
+            supportsCancellationHandle: false,
+            forwardInModifiers: true,
             codecIdsByFullName,
             callbackProxyNamesByFullName,
             ref tempId);
 
-        sb.AppendLine();
-        var (managedParams, forwardArgs) = BuildManagedRunnerSignature(method, instanceOwnerType, includeStreamCancellationToken: true);
-        sb.AppendLine($"    private static async global::System.Threading.Tasks.Task __RunStream_{exportIndex}({string.Join(", ", managedParams)})");
-        sb.AppendLine("    {");
-        sb.AppendLine("        try");
-        sb.AppendLine("        {");
+        for (int i = 0; i < method.Parameters.Length; i++)
+        {
+            if (method.Parameters[i].Type.Kind == SwiftTypeKind.CancellationToken)
+            {
+                callArgs[i] = method.Parameters[i].IsInParameter ? "in __ct" : "__ct";
+            }
+        }
+
         string targetPrefix = instanceOwnerType is not null ? "__selfObj" : method.ContainingTypeFullName;
-        string invocation = $"{targetPrefix}.{method.CSharpMethodName}({string.Join(", ", forwardArgs)})";
-        sb.AppendLine("            if (!__streamCt.IsCancellationRequested)");
-        sb.AppendLine("            {");
-        sb.AppendLine($"                await foreach (var __item in global::System.Threading.Tasks.TaskAsyncEnumerableExtensions.WithCancellation({invocation}, __streamCt).ConfigureAwait(false))");
-        sb.AppendLine("                {");
-        sb.AppendLine("                    if (__streamCt.IsCancellationRequested) break;");
-        sb.AppendLine($"                    __SendStreamItem_{exportIndex}(__callbackPtr, __context, __item);");
-        sb.AppendLine("                }");
-        sb.AppendLine("            }");
-        sb.AppendLine("            __InvokeAsyncCallback(__callbackPtr, __context, 1, default);");
+        string invocation = $"{targetPrefix}.{method.CSharpMethodName}({string.Join(", ", callArgs)})";
+
+        sb.AppendLine($"            return global::DotSwift.Runtime.DotSwiftPullStream.Create<{exactElementType}>(");
+        sb.AppendLine($"                __ct => {invocation},");
+        sb.AppendLine($"                {serializerName});");
         sb.AppendLine("        }");
-        sb.AppendLine("        catch (global::System.Exception __ex)");
-        sb.AppendLine("        {");
-        sb.AppendLine("            __ReportStreamError(__callbackPtr, __context, __ex);");
-        sb.AppendLine("        }");
+        EmitSyncErrorCatch(sb, returnDefaultExpression: "0");
         sb.AppendLine("    }");
         sb.AppendLine();
-
-        EmitWireBufferSender(
-            sb,
-            methodName: $"__SendStreamItem_{exportIndex}",
-            valueParamName: "__item",
-            method.ReturnType,
-            codecIdsByFullName,
-            ref tempId);
+        sb.AppendLine($"    private static global::DotSwift.Wire.DotSwiftBuffer {serializerName}({exactElementType} __item)");
+        sb.AppendLine("    {");
+        sb.AppendLine("        var __writer = new global::DotSwift.Wire.DotSwiftWireWriter();");
+        sb.AppendLine("        try");
+        sb.AppendLine("        {");
+        CSharpWireCodecEmitter.EmitWriteValue(sb, method.ReturnType, "__item", "__writer", "            ", codecIdsByFullName, ref tempId);
+        sb.AppendLine("            return __writer.DetachBuffer();");
+        sb.AppendLine("        }");
+        sb.AppendLine("        catch");
+        sb.AppendLine("        {");
+        sb.AppendLine("            __writer.Dispose();");
+        sb.AppendLine("            throw;");
+        sb.AppendLine("        }");
+        sb.AppendLine("    }");
     }
 
     /// <summary>

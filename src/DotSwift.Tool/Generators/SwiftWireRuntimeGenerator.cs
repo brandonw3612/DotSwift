@@ -692,6 +692,284 @@ public static class SwiftWireRuntimeGenerator
                 return (0, 0)
             }
         }
+
+        internal final class _DotSwiftPullRequest<Element: Sendable>: @unchecked Sendable {
+            private let lock = NSLock()
+            private var continuation: CheckedContinuation<Element?, Error>?
+            private var settled = false
+            private var cancelledBeforeAttach = false
+            private var pendingCompletion: Result<Element?, Error>?
+            private let decode: @Sendable (UnsafePointer<UInt8>?, Int32) throws -> Element
+
+            internal init(decode: @escaping @Sendable (UnsafePointer<UInt8>?, Int32) throws -> Element) {
+                self.decode = decode
+            }
+
+            internal func attach(_ continuation: CheckedContinuation<Element?, Error>) -> Bool {
+                lock.lock()
+                if settled {
+                    lock.unlock()
+                    return false
+                }
+                if cancelledBeforeAttach {
+                    settled = true
+                    lock.unlock()
+                    continuation.resume(returning: nil)
+                    return false
+                }
+                if let pending = pendingCompletion {
+                    settled = true
+                    pendingCompletion = nil
+                    lock.unlock()
+                    continuation.resume(with: pending)
+                    return false
+                }
+                self.continuation = continuation
+                lock.unlock()
+                return true
+            }
+
+            internal func cancel() {
+                lock.lock()
+                if settled {
+                    lock.unlock()
+                    return
+                }
+                if let cont = continuation {
+                    settled = true
+                    continuation = nil
+                    lock.unlock()
+                    cont.resume(returning: nil)
+                    return
+                }
+                cancelledBeforeAttach = true
+                lock.unlock()
+            }
+
+            internal func complete(status: UInt8, data: UnsafePointer<UInt8>?, length: Int32) {
+                lock.lock()
+                let alreadySettled = settled
+                lock.unlock()
+                if alreadySettled {
+                    if status == 0 {
+                        _ = try? decode(data, length)
+                    }
+                    return
+                }
+
+                let result: Result<Element?, Error>
+                switch status {
+                case 0:
+                    do {
+                        result = .success(try decode(data, length))
+                    } catch {
+                        result = .failure(error)
+                    }
+                case 1, 3:
+                    result = .success(nil)
+                default:
+                    result = .failure(DotSwiftError._dotSwiftDecode(data: data, length: length))
+                }
+
+                lock.lock()
+                if settled {
+                    lock.unlock()
+                    return
+                }
+                if let cont = continuation {
+                    settled = true
+                    continuation = nil
+                    lock.unlock()
+                    cont.resume(with: result)
+                    return
+                }
+                pendingCompletion = result
+                lock.unlock()
+            }
+        }
+
+        internal final class _DotSwiftEnumeratorHandle: @unchecked Sendable {
+            internal let raw: UnsafeMutableRawPointer
+            private let cancelFn: @Sendable (UnsafeMutableRawPointer) -> Void
+            private let disposeFn: @Sendable (UnsafeMutableRawPointer) -> Void
+
+            internal init(
+                raw: UnsafeMutableRawPointer,
+                cancelFn: @escaping @Sendable (UnsafeMutableRawPointer) -> Void,
+                disposeFn: @escaping @Sendable (UnsafeMutableRawPointer) -> Void
+            ) {
+                self.raw = raw
+                self.cancelFn = cancelFn
+                self.disposeFn = disposeFn
+            }
+
+            internal func cancel() {
+                cancelFn(raw)
+            }
+
+            deinit {
+                disposeFn(raw)
+            }
+        }
+
+        internal final class _DotSwiftStreamStorage<Element: Sendable>: @unchecked Sendable {
+            internal let rawStreamHandle: UnsafeMutableRawPointer?
+            internal let setupError: Error?
+            internal let createEnumerator: @Sendable (UnsafeMutableRawPointer) -> UnsafeMutableRawPointer?
+            internal let moveNext: @Sendable (UnsafeMutableRawPointer, UnsafeMutableRawPointer) -> Void
+            internal let cancelEnumerator: @Sendable (UnsafeMutableRawPointer) -> Void
+            internal let disposeEnumerator: @Sendable (UnsafeMutableRawPointer) -> Void
+            private let releaseStream: @Sendable (UnsafeMutableRawPointer) -> Void
+            internal let decode: @Sendable (UnsafePointer<UInt8>?, Int32) throws -> Element
+
+            internal init(
+                streamHandle: UnsafeMutableRawPointer,
+                createEnumerator: @escaping @Sendable (UnsafeMutableRawPointer) -> UnsafeMutableRawPointer?,
+                moveNext: @escaping @Sendable (UnsafeMutableRawPointer, UnsafeMutableRawPointer) -> Void,
+                cancelEnumerator: @escaping @Sendable (UnsafeMutableRawPointer) -> Void,
+                disposeEnumerator: @escaping @Sendable (UnsafeMutableRawPointer) -> Void,
+                releaseStream: @escaping @Sendable (UnsafeMutableRawPointer) -> Void,
+                decode: @escaping @Sendable (UnsafePointer<UInt8>?, Int32) throws -> Element
+            ) {
+                self.rawStreamHandle = streamHandle
+                self.setupError = nil
+                self.createEnumerator = createEnumerator
+                self.moveNext = moveNext
+                self.cancelEnumerator = cancelEnumerator
+                self.disposeEnumerator = disposeEnumerator
+                self.releaseStream = releaseStream
+                self.decode = decode
+            }
+
+            internal init(setupError: Error) {
+                self.rawStreamHandle = nil
+                self.setupError = setupError
+                self.createEnumerator = { _ in nil }
+                self.moveNext = { _, _ in }
+                self.cancelEnumerator = { _ in }
+                self.disposeEnumerator = { _ in }
+                self.releaseStream = { _ in }
+                self.decode = { _, _ in throw setupError }
+            }
+
+            deinit {
+                if let h = rawStreamHandle {
+                    releaseStream(h)
+                }
+            }
+        }
+
+        /// A demand-driven (pull-based) `AsyncSequence` bridging a .NET `IAsyncEnumerable<T>` with
+        /// lossless backpressure, immediate cancellation and disposal on `break`, and support for repeated iteration.
+        public struct DotSwiftAsyncStream<Element: Sendable>: AsyncSequence, Sendable {
+            public typealias Element = Element
+
+            internal final class _IteratorBox {
+                private let storage: _DotSwiftStreamStorage<Element>
+                private let lock = NSLock()
+                private var enumerator: _DotSwiftEnumeratorHandle?
+                private var setupErrorDelivered = false
+
+                internal init(storage: _DotSwiftStreamStorage<Element>) {
+                    self.storage = storage
+                }
+
+                private func ensureEnumerator() throws -> _DotSwiftEnumeratorHandle? {
+                    lock.lock()
+                    defer { lock.unlock() }
+                    if let err = storage.setupError {
+                        if !setupErrorDelivered {
+                            setupErrorDelivered = true
+                            throw err
+                        }
+                        return nil
+                    }
+                    if let existing = enumerator {
+                        return existing
+                    }
+                    guard let streamHandle = storage.rawStreamHandle else {
+                        return nil
+                    }
+                    guard let rawEnum = storage.createEnumerator(streamHandle) else {
+                        throw DotSwiftError(
+                            typeName: "System.InvalidOperationException",
+                            message: "Failed to create .NET async enumerator."
+                        )
+                    }
+                    let created = _DotSwiftEnumeratorHandle(
+                        raw: rawEnum,
+                        cancelFn: storage.cancelEnumerator,
+                        disposeFn: storage.disposeEnumerator
+                    )
+                    enumerator = created
+                    return created
+                }
+
+                #if compiler(>=6.0)
+                internal func next(isolation actor: isolated (any Actor)? = #isolation) async throws -> Element? {
+                    if Task.isCancelled { return nil }
+                    guard let handle = try ensureEnumerator() else { return nil }
+                    let request = _DotSwiftPullRequest<Element>(decode: storage.decode)
+                    let moveNext = storage.moveNext
+                    return try await withTaskCancellationHandler {
+                        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Element?, Error>) in
+                            guard request.attach(continuation) else { return }
+                            let ctx = Unmanaged.passRetained(request).toOpaque()
+                            moveNext(handle.raw, ctx)
+                        }
+                    } onCancel: {
+                        request.cancel()
+                        handle.cancel()
+                    }
+                }
+                #else
+                internal func next() async throws -> Element? {
+                    if Task.isCancelled { return nil }
+                    guard let handle = try ensureEnumerator() else { return nil }
+                    let request = _DotSwiftPullRequest<Element>(decode: storage.decode)
+                    let moveNext = storage.moveNext
+                    return try await withTaskCancellationHandler {
+                        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Element?, Error>) in
+                            guard request.attach(continuation) else { return }
+                            let ctx = Unmanaged.passRetained(request).toOpaque()
+                            moveNext(handle.raw, ctx)
+                        }
+                    } onCancel: {
+                        request.cancel()
+                        handle.cancel()
+                    }
+                }
+                #endif
+            }
+
+            public struct AsyncIterator: AsyncIteratorProtocol {
+                private let _box: _IteratorBox
+
+                internal init(box: _IteratorBox) {
+                    self._box = box
+                }
+
+                #if compiler(>=6.0)
+                public mutating func next(isolation actor: isolated (any Actor)?) async throws -> Element? {
+                    try await _box.next(isolation: actor)
+                }
+                #endif
+
+                public mutating func next() async throws -> Element? {
+                    try await _box.next()
+                }
+            }
+
+            private let _storage: _DotSwiftStreamStorage<Element>
+
+            internal init(storage: _DotSwiftStreamStorage<Element>) {
+                self._storage = storage
+            }
+
+            public func makeAsyncIterator() -> AsyncIterator {
+                AsyncIterator(box: _IteratorBox(storage: _storage))
+            }
+        }
         """;
 
     /// <summary>

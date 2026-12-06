@@ -61,7 +61,8 @@ public sealed class GeneratorFeatureTests
 
         var (diagnostics, exportsCs, manifestCs) = GeneratorTestHarness.RunGenerator(source);
         GeneratorTestHarness.AssertNoErrors(diagnostics);
-        Assert.Contains("__RunStream_", exportsCs);
+        Assert.Contains("DotSwiftPullStream.Create", exportsCs);
+        Assert.Contains("__SerializeStreamItem_", exportsCs);
         Assert.Contains("test_assembly_tracks_find\"", exportsCs);
         Assert.Contains("test_assembly_tracks_find_2\"", exportsCs);
 
@@ -86,11 +87,15 @@ public sealed class GeneratorFeatureTests
 
         string tracksApiSwift = swiftFiles["Exports/Tracks.swift"];
         Assert.Contains("public static func computeScore(baseScore: Int32, bonus: Int32 = 10) -> Int32", tracksApiSwift);
-        Assert.Contains("public static func streamTracks(query: String = \"\") -> AsyncThrowingStream<Track, Error>", tracksApiSwift);
+        Assert.Contains("public static func streamTracks(query: String = \"\") -> DotSwiftAsyncStream<Track>", tracksApiSwift);
         Assert.Contains("flags: BigFlags = .none", tracksApiSwift);
 
         string header = CHeaderGenerator.GenerateHeader("CTestMod", manifest);
-        Assert.Contains("test_assembly_cancel_create", header);
+        Assert.Contains("test_assembly_stream_create_enumerator", header);
+        Assert.Contains("test_assembly_stream_move_next", header);
+        Assert.Contains("test_assembly_stream_cancel_enumerator", header);
+        Assert.Contains("test_assembly_stream_dispose_enumerator", header);
+        Assert.Contains("test_assembly_stream_release", header);
         Assert.Contains("test_assembly_tracks_find_2", header);
     }
 
@@ -169,10 +174,10 @@ public sealed class GeneratorFeatureTests
         Assert.DoesNotContain("try payload._dotSwiftWrite", formatPayBody);
         Assert.Contains("catch {", inspectBody);
         Assert.Contains("try wrapper._dotSwiftWrite", inspectBody);
-        Assert.DoesNotContain("catch {", staticStreamBody);
+        Assert.Contains("DotSwiftAsyncStream<Int32>", staticStreamBody);
 
         string sessionSwift = swiftFiles["Objects/Session.swift"];
-        Assert.Contains("continuation.finish(throwing: error)", sessionSwift);
+        Assert.Contains("setupError: error", sessionSwift);
     }
 
     [Fact]
@@ -229,7 +234,7 @@ public sealed class GeneratorFeatureTests
     }
 
     [Fact]
-    public void StreamWithoutCancellationToken_AlwaysBridgesOnTerminationAndWithCancellation()
+    public void StreamWithoutCancellationToken_PullsLazilyAndDisposesImmediatelyOnEarlyBreak()
     {
         string source = """
             using System.Collections.Generic;
@@ -256,23 +261,27 @@ public sealed class GeneratorFeatureTests
         var (diagnostics, exportsCs, manifestCs, outputCompilation) = GeneratorTestHarness.RunGeneratorWithCompilation(source);
         GeneratorTestHarness.AssertNoErrors(diagnostics, outputCompilation);
 
-        Assert.Contains("nint __cancelHandle", exportsCs);
-        Assert.Contains("TaskAsyncEnumerableExtensions.WithCancellation(", exportsCs);
-        Assert.Contains("if (__streamCt.IsCancellationRequested) break;", exportsCs);
+        Assert.Contains("DotSwiftPullStream.Create<int>", exportsCs);
+        Assert.Contains("__StreamCreateEnumerator", exportsCs);
+        Assert.Contains("__StreamMoveNext", exportsCs);
+        Assert.Contains("__StreamCancelEnumerator", exportsCs);
+        Assert.Contains("__StreamDisposeEnumerator", exportsCs);
+        Assert.Contains("__StreamRelease", exportsCs);
 
         var manifest = GeneratorTestHarness.ParseManifest(manifestCs);
-        Assert.True(manifest.HasAnyCancellableAsyncMethods);
+        Assert.True(manifest.HasAnyStreamMethods);
 
         string header = CHeaderGenerator.GenerateHeader("CInfiniteMod", manifest);
-        Assert.Contains(manifest.CancelCreateEntryPoint, header);
-        Assert.Contains(manifest.CancelTriggerEntryPoint, header);
-        Assert.Contains("void* cancel_handle, void* context", header);
+        Assert.Contains(manifest.StreamCreateEnumeratorEntryPoint, header);
+        Assert.Contains(manifest.StreamMoveNextEntryPoint, header);
+        Assert.Contains(manifest.StreamCancelEnumeratorEntryPoint, header);
+        Assert.Contains(manifest.StreamDisposeEnumeratorEntryPoint, header);
+        Assert.Contains(manifest.StreamReleaseEntryPoint, header);
 
         var swiftFiles = SwiftCodeGenerator.GenerateSwiftFiles("CInfiniteMod", manifest);
         string apiSwift = swiftFiles["Exports/InfiniteApi.swift"];
-        Assert.Contains("_DotSwiftCancellationHandle(", apiSwift);
-        Assert.Contains("continuation.onTermination", apiSwift);
-        Assert.Contains("__cancel.cancel()", apiSwift);
+        Assert.Contains("-> DotSwiftAsyncStream<Int32>", apiSwift);
+        Assert.Contains("_DotSwiftStreamStorage<Int32>", apiSwift);
 
         var method = Assert.Single(manifest.Methods);
         string pfx = manifest.SymbolPrefix;
@@ -283,27 +292,12 @@ public sealed class GeneratorFeatureTests
             #include <stdatomic.h>
             #include "CInfiniteMod.h"
 
-            typedef struct {
-                void* ctx;
-                {{pfx}}_async_callback cb;
-                _Atomic int finished;
-            } CancelState;
-
-            static _Atomic int g_cancelled = 0;
+            static _Atomic int g_move_next_calls = 0;
+            static _Atomic int g_disposed = 0;
+            static _Atomic int g_released = 0;
 
             void {{manifest.FreeStringEntryPoint}}(char* ptr) { free(ptr); }
             void {{manifest.FreeBufferEntryPoint}}({{pfx}}_buffer buffer) { if (buffer.data) free(buffer.data); }
-            void* {{manifest.CancelCreateEntryPoint}}(void) { return calloc(1, sizeof(CancelState)); }
-            void {{manifest.CancelTriggerEntryPoint}}(void* handle) {
-                if (!handle) return;
-                CancelState* s = (CancelState*)handle;
-                atomic_store(&g_cancelled, 1);
-                if (s->cb && atomic_exchange(&s->finished, 1) == 0) {
-                    {{pfx}}_buffer empty = { NULL, 0 };
-                    s->cb(s->ctx, 1, empty);
-                }
-            }
-            void {{manifest.CancelReleaseEntryPoint}}(void* handle) { free(handle); }
 
             static {{pfx}}_buffer make_int32_buf(int32_t v) {
                 uint8_t* data = (uint8_t*)malloc(4);
@@ -312,34 +306,68 @@ public sealed class GeneratorFeatureTests
                 return b;
             }
 
-            void {{method.EntryPoint}}(void* cancel_handle, void* context, {{pfx}}_async_callback callback) {
-                CancelState* s = (CancelState*)cancel_handle;
-                s->ctx = context;
-                s->cb = callback;
-                callback(context, 0, make_int32_buf(1));
-                callback(context, 0, make_int32_buf(2));
-                // Leave stream open to verify early break invokes cancel_trigger
+            void* {{method.EntryPoint}}({{pfx}}_buffer* out_error) {
+                (void)out_error;
+                return (void*)(intptr_t)100;
             }
 
-            int32_t test_was_cancelled(void) { return atomic_load(&g_cancelled); }
+            void* {{manifest.StreamCreateEnumeratorEntryPoint}}(void* stream_handle) {
+                (void)stream_handle;
+                return (void*)(intptr_t)200;
+            }
+
+            void {{manifest.StreamMoveNextEntryPoint}}(void* enumerator_handle, void* request_context, {{pfx}}_async_callback callback) {
+                (void)enumerator_handle;
+                int n = atomic_fetch_add(&g_move_next_calls, 1) + 1;
+                callback(request_context, 0, make_int32_buf(n));
+            }
+
+            void {{manifest.StreamCancelEnumeratorEntryPoint}}(void* enumerator_handle) {
+                (void)enumerator_handle;
+            }
+
+            void {{manifest.StreamDisposeEnumeratorEntryPoint}}(void* enumerator_handle) {
+                (void)enumerator_handle;
+                atomic_fetch_add(&g_disposed, 1);
+            }
+
+            void {{manifest.StreamReleaseEntryPoint}}(void* stream_handle) {
+                (void)stream_handle;
+                atomic_fetch_add(&g_released, 1);
+            }
+
+            int32_t test_move_next_calls(void) { return atomic_load(&g_move_next_calls); }
+            int32_t test_was_disposed(void) { return atomic_load(&g_disposed); }
+            int32_t test_was_released(void) { return atomic_load(&g_released); }
             """;
 
         string mainSwift = """
             import Foundation
 
-            @_silgen_name("test_was_cancelled")
-            func testWasCancelled() -> Int32
+            @_silgen_name("test_move_next_calls")
+            func testMoveNextCalls() -> Int32
+            @_silgen_name("test_was_disposed")
+            func testWasDisposed() -> Int32
+            @_silgen_name("test_was_released")
+            func testWasReleased() -> Int32
 
             let semaphore = DispatchSemaphore(value: 0)
             Task.detached {
                 do {
-                    var seen: [Int32] = []
-                    for try await v in InfiniteApi.countForever() {
-                        seen.append(v)
-                        break
+                    do {
+                        let stream = InfiniteApi.countForever()
+                        precondition(testMoveNextCalls() == 0, "Expected lazy pull with 0 moveNext calls before iteration")
+                        var seen: [Int32] = []
+                        for try await v in stream {
+                            seen.append(v)
+                            break
+                        }
+                        precondition(seen == [1], "Expected [1], got \(seen)")
+                        precondition(testMoveNextCalls() == 1, "Expected exactly 1 pull before break, got \(testMoveNextCalls())")
+                        precondition(testWasDisposed() == 1, "Expected early break to immediately signal enumerator disposal even while stream is still in scope")
+                        _ = stream
                     }
-                    precondition(seen == [1], "Expected [1], got \(seen)")
-                    precondition(testWasCancelled() == 1, "Expected early break to trigger cancel_handle even without C# CancellationToken parameter")
+                    precondition(testWasReleased() == 1, "Expected stream release after stream leaves scope")
                 } catch {
                     fatalError("Unexpected error: \(error)")
                 }
@@ -946,12 +974,23 @@ public sealed class GeneratorFeatureTests
                 callback(context, 0, encode_wire_string(payload_for_mode(mode)));
             }
 
-            void {{streamLinksEp}}(int32_t mode, void* cancel_handle, void* context, {{asyncCbType}} callback) {
-                (void)cancel_handle;
-                callback(context, 0, encode_wire_string(payload_for_mode(mode)));
-                {{bufType}} empty = { NULL, 0 };
-                callback(context, 1, empty);
+            void* {{streamLinksEp}}(int32_t mode, {{bufType}}* out_error) {
+                (void)out_error;
+                return (void*)(intptr_t)(mode + 10);
             }
+
+            void* {{manifest.StreamCreateEnumeratorEntryPoint}}(void* stream_handle) {
+                return stream_handle;
+            }
+
+            void {{manifest.StreamMoveNextEntryPoint}}(void* enumerator_handle, void* request_context, {{asyncCbType}} callback) {
+                int32_t mode = (int32_t)((intptr_t)enumerator_handle - 10);
+                callback(request_context, 0, encode_wire_string(payload_for_mode(mode)));
+            }
+
+            void {{manifest.StreamCancelEnumeratorEntryPoint}}(void* enumerator_handle) { (void)enumerator_handle; }
+            void {{manifest.StreamDisposeEnumeratorEntryPoint}}(void* enumerator_handle) { (void)enumerator_handle; }
+            void {{manifest.StreamReleaseEntryPoint}}(void* stream_handle) { (void)stream_handle; }
 
             void {{visitAsyncEp}}({{asyncCbHandleType}} visitor, void* context, {{asyncCbType}} callback) {
                 if (visitor.release) visitor.release(visitor.context);

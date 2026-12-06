@@ -93,6 +93,31 @@ public static class CHeaderGenerator
             sb.AppendLine($"void {manifest.CancelReleaseEntryPoint}(void* handle);");
         }
 
+        if (manifest.HasAnyStreamMethods)
+        {
+            string createEnumEp = string.IsNullOrEmpty(manifest.StreamCreateEnumeratorEntryPoint)
+                ? $"{manifest.SymbolPrefix}_stream_create_enumerator"
+                : manifest.StreamCreateEnumeratorEntryPoint;
+            string moveNextEp = string.IsNullOrEmpty(manifest.StreamMoveNextEntryPoint)
+                ? $"{manifest.SymbolPrefix}_stream_move_next"
+                : manifest.StreamMoveNextEntryPoint;
+            string cancelEnumEp = string.IsNullOrEmpty(manifest.StreamCancelEnumeratorEntryPoint)
+                ? $"{manifest.SymbolPrefix}_stream_cancel_enumerator"
+                : manifest.StreamCancelEnumeratorEntryPoint;
+            string disposeEnumEp = string.IsNullOrEmpty(manifest.StreamDisposeEnumeratorEntryPoint)
+                ? $"{manifest.SymbolPrefix}_stream_dispose_enumerator"
+                : manifest.StreamDisposeEnumeratorEntryPoint;
+            string releaseStreamEp = string.IsNullOrEmpty(manifest.StreamReleaseEntryPoint)
+                ? $"{manifest.SymbolPrefix}_stream_release"
+                : manifest.StreamReleaseEntryPoint;
+
+            sb.AppendLine($"void* {createEnumEp}(void* stream_handle);");
+            sb.AppendLine($"void {moveNextEp}(void* enumerator_handle, void* request_context, {asyncCallbackType} callback);");
+            sb.AppendLine($"void {cancelEnumEp}(void* enumerator_handle);");
+            sb.AppendLine($"void {disposeEnumEp}(void* enumerator_handle);");
+            sb.AppendLine($"void {releaseStreamEp}(void* stream_handle);");
+        }
+
         // Top-level static exports
         foreach (var method in manifest.Methods)
         {
@@ -206,12 +231,13 @@ public static class CHeaderGenerator
         string bufferType,
         string asyncCallbackType)
     {
-        bool usesCallback = method.IsAsync || method.IsStream;
-        string returnType = usesCallback
+        string returnType = method.IsAsync
             ? "void"
-            : method.ReturnType.UsesBinaryWire || method.ReturnType.Kind == "String"
-                ? bufferType
-                : ToCType(method.ReturnType, isReturn: true, symbolPrefix);
+            : method.IsStream
+                ? "void*"
+                : method.ReturnType.UsesBinaryWire || method.ReturnType.Kind == "String"
+                    ? bufferType
+                    : ToCType(method.ReturnType, isReturn: true, symbolPrefix);
 
         var cParams = new List<string>();
         if (hasSelfParameter)
@@ -221,9 +247,9 @@ public static class CHeaderGenerator
 
         cParams.AddRange(BuildCParameters(method.Parameters, symbolPrefix));
 
-        if (usesCallback)
+        if (method.IsAsync)
         {
-            if (method.IsStream || method.HasCancellationToken)
+            if (method.HasCancellationToken)
             {
                 cParams.Add("void* cancel_handle");
             }

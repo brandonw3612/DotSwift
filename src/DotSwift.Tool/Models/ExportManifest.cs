@@ -44,6 +44,26 @@ public sealed class ExportManifest
     [JsonPropertyName("cancelReleaseEntryPoint")]
     public string CancelReleaseEntryPoint { get; set; } = string.Empty;
 
+    /// <summary>Gets or sets the C ABI entry point name for creating a pull-based stream enumerator.</summary>
+    [JsonPropertyName("streamCreateEnumeratorEntryPoint")]
+    public string StreamCreateEnumeratorEntryPoint { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets the C ABI entry point name for advancing a pull-based stream enumerator.</summary>
+    [JsonPropertyName("streamMoveNextEntryPoint")]
+    public string StreamMoveNextEntryPoint { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets the C ABI entry point name for cancelling an active pull-based stream enumerator.</summary>
+    [JsonPropertyName("streamCancelEnumeratorEntryPoint")]
+    public string StreamCancelEnumeratorEntryPoint { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets the C ABI entry point name for signaling disposal of a pull-based stream enumerator.</summary>
+    [JsonPropertyName("streamDisposeEnumeratorEntryPoint")]
+    public string StreamDisposeEnumeratorEntryPoint { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets the C ABI entry point name for releasing a pull-based stream sequence handle.</summary>
+    [JsonPropertyName("streamReleaseEntryPoint")]
+    public string StreamReleaseEntryPoint { get; set; } = string.Empty;
+
     /// <summary>Gets or sets all exported enum descriptors.</summary>
     [JsonPropertyName("enums")]
     public List<ExportedEnumManifest> Enums { get; set; } = [];
@@ -90,11 +110,10 @@ public sealed class ExportManifest
         Events.Count > 0
         || Objects.Any(o => o.InstanceEvents.Count > 0 || o.StaticEvents.Count > 0);
 
-    /// <summary>Gets a value indicating whether any async, streaming, or event export supports cooperative cancellation.</summary>
+    /// <summary>Gets a value indicating whether any async or event export supports cooperative cancellation handles.</summary>
     [JsonIgnore]
     public bool HasAnyCancellableAsyncMethods =>
         HasAnyEvents
-        || HasAnyStreamMethods
         || Methods.Any(m => m.IsAsync && m.HasCancellationToken)
         || Objects.Any(o =>
             o.InstanceMethods.Any(m => m.IsAsync && m.HasCancellationToken)

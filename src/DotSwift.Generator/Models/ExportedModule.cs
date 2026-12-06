@@ -29,6 +29,21 @@ internal sealed record ExportedModule
     /// <summary>Gets the C ABI entry point name for disposing and freeing a cancellation handle.</summary>
     public string CancelReleaseEntryPoint => $"{SymbolPrefix}_cancel_release";
 
+    /// <summary>Gets the C ABI entry point name for creating a pull-based stream enumerator.</summary>
+    public string StreamCreateEnumeratorEntryPoint => $"{SymbolPrefix}_stream_create_enumerator";
+
+    /// <summary>Gets the C ABI entry point name for advancing a pull-based stream enumerator.</summary>
+    public string StreamMoveNextEntryPoint => $"{SymbolPrefix}_stream_move_next";
+
+    /// <summary>Gets the C ABI entry point name for cancelling an active pull-based stream enumerator.</summary>
+    public string StreamCancelEnumeratorEntryPoint => $"{SymbolPrefix}_stream_cancel_enumerator";
+
+    /// <summary>Gets the C ABI entry point name for signaling disposal of a pull-based stream enumerator from Swift <c>deinit</c>.</summary>
+    public string StreamDisposeEnumeratorEntryPoint => $"{SymbolPrefix}_stream_dispose_enumerator";
+
+    /// <summary>Gets the C ABI entry point name for releasing a pull-based stream sequence handle.</summary>
+    public string StreamReleaseEntryPoint => $"{SymbolPrefix}_stream_release";
+
     /// <summary>Gets all exported enums referenced by exported signatures.</summary>
     public EquatableArray<ExportedEnum> Enums { get; }
 
@@ -65,10 +80,9 @@ internal sealed record ExportedModule
         Events.Length > 0
         || Objects.Any(o => o.InstanceEvents.Length > 0 || o.StaticEvents.Length > 0);
 
-    /// <summary>Gets a value indicating whether any async, streaming, or event export uses cooperative cancellation.</summary>
+    /// <summary>Gets a value indicating whether any async or event export uses cooperative cancellation handles.</summary>
     public bool HasAnyCancellableAsyncMethods =>
         HasAnyEvents
-        || HasAnyStreamMethods
         || Methods.Any(m => m.IsAsync && m.HasCancellationToken)
         || Objects.Any(o =>
             o.InstanceMethods.Any(m => m.IsAsync && m.HasCancellationToken)
