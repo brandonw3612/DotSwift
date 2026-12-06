@@ -14,6 +14,9 @@ internal sealed record ExportedEnum
     /// <summary>Gets the primitive integral type backing the enum's raw values.</summary>
     public SwiftTypeKind UnderlyingKind { get; }
 
+    /// <summary>Gets a value indicating whether the .NET enum is decorated with <see cref="System.FlagsAttribute"/>.</summary>
+    public bool IsFlags { get; }
+
     /// <summary>Gets the computed data-flow direction(s) across the C ABI boundary.</summary>
     public DataFlowDirection Direction { get; }
 
@@ -44,7 +47,8 @@ internal sealed record ExportedEnum
         SwiftTypeKind underlyingKind,
         EquatableArray<ExportedEnumMember> members,
         string? docComment = null,
-        DataFlowDirection direction = DataFlowDirection.Both)
+        DataFlowDirection direction = DataFlowDirection.Both,
+        bool isFlags = false)
     {
         CSharpFullName = cSharpFullName;
         SwiftName = swiftName;
@@ -52,6 +56,7 @@ internal sealed record ExportedEnum
         Members = members;
         DocComment = docComment;
         Direction = direction;
+        IsFlags = isFlags;
     }
 
     /// <summary>
@@ -60,5 +65,5 @@ internal sealed record ExportedEnum
     /// <param name="direction">The computed data-flow direction flags.</param>
     /// <returns>A new <see cref="ExportedEnum"/> instance with <paramref name="direction"/> applied.</returns>
     public ExportedEnum WithDirection(DataFlowDirection direction)
-        => new(CSharpFullName, SwiftName, UnderlyingKind, Members, DocComment, direction);
+        => new(CSharpFullName, SwiftName, UnderlyingKind, Members, DocComment, direction, IsFlags);
 }

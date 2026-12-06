@@ -64,6 +64,16 @@ internal static class SymbolMetadata
         );
 
     /// <summary>
+    /// Determines whether <paramref name="enumType"/> is decorated with <see cref="System.FlagsAttribute"/>.
+    /// </summary>
+    /// <param name="enumType">The enum type symbol to inspect.</param>
+    /// <returns><see langword="true"/> if <c>[Flags]</c> is applied; otherwise, <see langword="false"/>.</returns>
+    public static bool HasFlagsAttribute(INamedTypeSymbol enumType) =>
+        enumType.GetAttributes().Any(attribute =>
+            attribute.AttributeClass?.ToDisplayString() == WellKnownTypes.FlagsAttribute
+        );
+
+    /// <summary>
     /// Reads a named <see cref="bool"/> property from <paramref name="attribute"/>.
     /// </summary>
     /// <param name="attribute">The attribute data to inspect, or <see langword="null"/>.</param>

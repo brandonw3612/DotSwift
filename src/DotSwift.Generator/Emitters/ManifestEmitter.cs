@@ -67,6 +67,7 @@ internal static class ManifestEmitter
             sb.AppendLine("    {");
             sb.AppendLine($"      \"name\": {QuoteJson(exportedEnum.SwiftName)},");
             sb.AppendLine($"      \"underlyingType\": {QuoteJson(exportedEnum.UnderlyingKind.ToString())},");
+            sb.AppendLine($"      \"isFlags\": {(exportedEnum.IsFlags ? "true" : "false")},");
             sb.AppendLine($"      \"direction\": {QuoteJson(exportedEnum.Direction.ToString())},");
             if (!string.IsNullOrEmpty(exportedEnum.DocComment))
             {

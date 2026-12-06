@@ -15,6 +15,10 @@ public sealed class ExportedEnumManifest
     [JsonPropertyName("underlyingType")]
     public string UnderlyingType { get; set; } = "Int32";
 
+    /// <summary>Gets or sets a value indicating whether the .NET enum is decorated with <c>[Flags]</c> and emitted as a Swift <c>OptionSet</c>.</summary>
+    [JsonPropertyName("isFlags")]
+    public bool IsFlags { get; set; }
+
     /// <summary>Gets or sets the ABI data-flow direction (<c>"ToSwift"</c>, <c>"FromSwift"</c>, or <c>"Both"</c>).</summary>
     [JsonPropertyName("direction")]
     public string Direction { get; set; } = "Both";

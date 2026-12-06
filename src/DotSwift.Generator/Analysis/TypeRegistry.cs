@@ -616,7 +616,8 @@ internal sealed class TypeRegistry(DiagnosticCollector diagnostics)
             swiftName,
             underlyingKind,
             membersBuilder.ToImmutable(),
-            SymbolMetadata.ExtractDocSummary(enumType));
+            SymbolMetadata.ExtractDocSummary(enumType),
+            isFlags: SymbolMetadata.HasFlagsAttribute(enumType));
 
         _enums[fullName] = exportedEnum;
         return exportedEnum;

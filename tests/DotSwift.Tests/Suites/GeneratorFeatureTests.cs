@@ -355,4 +355,231 @@ public sealed class GeneratorFeatureTests
             cShim,
             mainSwift);
     }
+
+    [Fact]
+    public void Runtime_Enums_FlagsOptionSetUnknownRawValuesAliasesAndDefaults()
+    {
+        string source = """
+            using System;
+            using DotSwift.Attributes;
+
+            namespace EnumDemo;
+
+            [Flags]
+            public enum FileAccess
+            {
+                None = 0,
+                Read = 1,
+                Write = 2,
+                ReadWrite = Read | Write,
+                Execute = 4
+            }
+
+            [Flags]
+            public enum NoZeroFlags : byte
+            {
+                Alpha = 1,
+                Beta = 2
+            }
+
+            public enum JobState
+            {
+                Active = 1,
+                Running = 1,
+                Paused = 2
+            }
+
+            public enum ExistingUnknown
+            {
+                Unknown = 0,
+                Known = 1
+            }
+
+            public sealed class EnumBundle
+            {
+                public FileAccess Access { get; set; }
+                public JobState State { get; set; }
+                public ExistingUnknown Status { get; set; }
+            }
+
+            [SwiftExport]
+            public static class EnumApi
+            {
+                public static FileAccess EchoFlags(FileAccess access = FileAccess.Read | FileAccess.Execute) => access;
+                public static NoZeroFlags EchoNoZeroFlags(NoZeroFlags flags = 0) => flags;
+                public static JobState EchoState(JobState state = default) => state;
+                public static ExistingUnknown EchoUnknown(ExistingUnknown value) => value;
+                public static EnumBundle EchoBundle(EnumBundle bundle) => bundle;
+            }
+            """;
+
+        var (diagnostics, _, manifestCs, outputCompilation) = GeneratorTestHarness.RunGeneratorWithCompilation(source);
+        GeneratorTestHarness.AssertNoErrors(diagnostics, outputCompilation);
+
+        var manifest = GeneratorTestHarness.ParseManifest(manifestCs);
+        Assert.True(manifest.Enums.Single(e => e.Name == "FileAccess").IsFlags);
+        Assert.True(manifest.Enums.Single(e => e.Name == "NoZeroFlags").IsFlags);
+        Assert.False(manifest.Enums.Single(e => e.Name == "JobState").IsFlags);
+        Assert.False(manifest.Enums.Single(e => e.Name == "ExistingUnknown").IsFlags);
+
+        var swiftFiles = SwiftCodeGenerator.GenerateSwiftFiles("CEnumDemoMod", manifest);
+
+        string flagsSwift = swiftFiles["Models/FileAccess.swift"];
+        Assert.Contains("public struct FileAccess: OptionSet, Sendable, Equatable, Hashable, Codable", flagsSwift);
+        Assert.Contains("public static let none = FileAccess([])", flagsSwift);
+        Assert.Contains("public static let read = FileAccess(rawValue: 1)", flagsSwift);
+        Assert.Contains("public static let readWrite = FileAccess(rawValue: 3)", flagsSwift);
+        Assert.DoesNotContain("preconditionFailure", flagsSwift);
+
+        string jobStateSwift = swiftFiles["Models/JobState.swift"];
+        Assert.Contains("public enum JobState: RawRepresentable, Sendable, Equatable, Hashable, Codable", jobStateSwift);
+        Assert.Contains("case active", jobStateSwift);
+        Assert.Contains("case paused", jobStateSwift);
+        Assert.Contains("case unknown(Int32)", jobStateSwift);
+        Assert.Contains("public static let running: JobState = .active", jobStateSwift);
+        Assert.DoesNotContain("preconditionFailure", jobStateSwift);
+
+        string existingUnknownSwift = swiftFiles["Models/ExistingUnknown.swift"];
+        Assert.Contains("case unknown\n", existingUnknownSwift);
+        Assert.Contains("case unknownValue(Int32)", existingUnknownSwift);
+
+        string apiSwift = swiftFiles["Exports/EnumApi.swift"];
+        Assert.Contains("access: FileAccess = FileAccess(rawValue: 5)", apiSwift);
+        Assert.Contains("flags: NoZeroFlags = []", apiSwift);
+        Assert.Contains("state: JobState = JobState(rawValue: 0)", apiSwift);
+        Assert.DoesNotContain("preconditionFailure", apiSwift);
+
+        string echoFlagsEp = manifest.Methods.Single(m => m.SwiftMethodName == "echoFlags").EntryPoint;
+        string echoNoZeroEp = manifest.Methods.Single(m => m.SwiftMethodName == "echoNoZeroFlags").EntryPoint;
+        string echoStateEp = manifest.Methods.Single(m => m.SwiftMethodName == "echoState").EntryPoint;
+        string echoUnknownEp = manifest.Methods.Single(m => m.SwiftMethodName == "echoUnknown").EntryPoint;
+        string echoBundleEp = manifest.Methods.Single(m => m.SwiftMethodName == "echoBundle").EntryPoint;
+        string pfx = manifest.SymbolPrefix;
+
+        string cShim = $$"""
+            #include <stdint.h>
+            #include <stdlib.h>
+            #include <string.h>
+            #include "CEnumDemoMod.h"
+
+            void {{manifest.FreeBufferEntryPoint}}({{pfx}}_buffer buf) {
+                if (buf.data) free(buf.data);
+            }
+
+            int32_t {{echoFlagsEp}}(int32_t access, {{pfx}}_buffer* out_error) {
+                (void)out_error;
+                return access;
+            }
+
+            uint8_t {{echoNoZeroEp}}(uint8_t flags, {{pfx}}_buffer* out_error) {
+                (void)out_error;
+                return flags;
+            }
+
+            int32_t {{echoStateEp}}(int32_t state, {{pfx}}_buffer* out_error) {
+                (void)out_error;
+                return state;
+            }
+
+            int32_t {{echoUnknownEp}}(int32_t value, {{pfx}}_buffer* out_error) {
+                (void)out_error;
+                return value;
+            }
+
+            {{pfx}}_buffer {{echoBundleEp}}(const uint8_t* data, int32_t length, {{pfx}}_buffer* out_error) {
+                (void)out_error;
+                uint8_t* copy = (uint8_t*)malloc((size_t)length);
+                memcpy(copy, data, (size_t)length);
+                {{pfx}}_buffer buf = { copy, length };
+                return buf;
+            }
+            """;
+
+        string mainSwift = """
+            import Foundation
+
+            func fail(_ msg: String) -> Never {
+                fputs("FAIL: \(msg)\n", stderr)
+                exit(1)
+            }
+
+            do {
+                // 1. [Flags] OptionSet: default combined flags, bitwise ops, undeclared bits, and 0
+                let defaultAccess = try EnumApi.echoFlags()
+                if defaultAccess != [.read, .execute] || !defaultAccess.contains(.read) || !defaultAccess.contains(.execute) {
+                    fail("Unexpected defaultAccess: \(defaultAccess.rawValue)")
+                }
+                if FileAccess.readWrite != [.read, .write] {
+                    fail("Unexpected readWrite composite constant")
+                }
+                let customFlags = try EnumApi.echoFlags(access: FileAccess(rawValue: 1 | 2 | 16))
+                if customFlags.rawValue != 19 || !customFlags.contains(.write) {
+                    fail("Unexpected customFlags: \(customFlags.rawValue)")
+                }
+                let zeroNoZero = try EnumApi.echoNoZeroFlags()
+                if !zeroNoZero.isEmpty || zeroNoZero.rawValue != 0 {
+                    fail("Unexpected zeroNoZero: \(zeroNoZero.rawValue)")
+                }
+
+                // 2. Non-[Flags] enum: default(JobState) == 0, undeclared raw value 99, and duplicate alias .running == .active
+                let defaultState = try EnumApi.echoState()
+                guard case .unknown(0) = defaultState, defaultState.rawValue == 0 else {
+                    fail("Expected .unknown(0), got \(defaultState)")
+                }
+                let undeclaredState = try EnumApi.echoState(state: JobState(rawValue: 99))
+                guard case .unknown(99) = undeclaredState, undeclaredState.rawValue == 99 else {
+                    fail("Expected .unknown(99), got \(undeclaredState)")
+                }
+                let aliasState = try EnumApi.echoState(state: .running)
+                if aliasState != .active || aliasState != .running {
+                    fail("Alias mismatch: \(aliasState)")
+                }
+
+                // 3. Enum that already declares Unknown = 0 uses unknownValue(RawValue) without collision
+                let declaredUnknown = try EnumApi.echoUnknown(value: .unknown)
+                guard case .unknown = declaredUnknown, declaredUnknown.rawValue == 0 else {
+                    fail("Expected .unknown, got \(declaredUnknown)")
+                }
+                let fallbackUnknown = try EnumApi.echoUnknown(value: ExistingUnknown(rawValue: 42))
+                guard case .unknownValue(42) = fallbackUnknown, fallbackUnknown.rawValue == 42 else {
+                    fail("Expected .unknownValue(42), got \(fallbackUnknown)")
+                }
+
+                // 4. Binary wire DTO round-trip with combined flags + undeclared enum values
+                let input = EnumBundle(
+                    access: [.read, .write, FileAccess(rawValue: 8)],
+                    state: JobState(rawValue: 0),
+                    status: ExistingUnknown(rawValue: 77)
+                )
+                let output = try EnumApi.echoBundle(bundle: input)
+                if output != input || output.access.rawValue != 11 || output.state.rawValue != 0 || output.status.rawValue != 77 {
+                    fail("Wire round-trip mismatch: \(output)")
+                }
+
+                // 5. Codable single-value integer encoding round-trip
+                let enc = JSONEncoder()
+                let dec = JSONDecoder()
+                let flagsJson = String(data: try enc.encode(FileAccess.readWrite), encoding: .utf8)!
+                let stateJson = String(data: try enc.encode(JobState(rawValue: 99)), encoding: .utf8)!
+                if flagsJson != "3" || stateJson != "99" {
+                    fail("Unexpected JSON encoding: flags=\(flagsJson) state=\(stateJson)")
+                }
+                let decodedState = try dec.decode(JobState.self, from: Data("99".utf8))
+                if decodedState != .unknown(99) {
+                    fail("Unexpected decoded state: \(decodedState)")
+                }
+
+                print("ALL_ENUM_TESTS_PASSED")
+            } catch {
+                fail("Unexpected error: \(error)")
+            }
+            """;
+
+        GeneratorTestHarness.AssertSwiftRuntimeExecution(
+            "CEnumDemoMod",
+            manifest,
+            swiftFiles,
+            cShim,
+            mainSwift);
+    }
 }

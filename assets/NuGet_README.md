@@ -189,7 +189,7 @@ All complex types are marshaled across a zero-reflection, NativeAOT-safe little-
 | `TimeSpan` | `TimeInterval` | Double seconds |
 | `decimal` | `Decimal` | Lossless base-10 invariant encoding |
 | `Uri` | `URL` | UTF-8 URI representation |
-| `enum` (`sbyte`..`ulong`) | `enum: RawRepresentable` | Supports full `ulong` raw-value range |
+| `enum` (`sbyte`..`ulong`) | `enum: RawRepresentable` / `OptionSet` | `[Flags]` maps to Swift `OptionSet`; regular enums include a lossless `unknown(RawValue)` fallback case (preserving `default(T)` and undeclared values) and support duplicate aliases and full `ulong` range |
 | `T?` (nullable value or reference) | `T?` | Optional presence byte + payload |
 | `T[]`, `List<T>`, `IList<T>`, `IReadOnlyList<T>`, `IEnumerable<T>` | `[T]` | Ordered sequence |
 | `HashSet<T>`, `IReadOnlySet<T>` | `Set<T>` | Unordered unique set |

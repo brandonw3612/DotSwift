@@ -351,7 +351,18 @@ internal static class SwiftNaming
             }
         }
 
-        return null;
+        if (string.IsNullOrEmpty(targetLiteral))
+        {
+            return null;
+        }
+
+        if (SymbolMetadata.HasFlagsAttribute(enumSymbol) && targetLiteral == "0")
+        {
+            return "[]";
+        }
+
+        string enumSwiftName = SymbolMetadata.GetTypeSwiftName(enumSymbol);
+        return $"{enumSwiftName}(rawValue: {targetLiteral})";
     }
 
     /// <summary>

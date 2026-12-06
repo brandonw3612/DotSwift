@@ -365,10 +365,7 @@ internal static class SwiftMethodEmitter
                 string enumName = SwiftFormatting.EscapeIdentifier(returnType.Name!);
                 sb.AppendLine($"{bodyIndent}let __raw = {cCall}");
                 EmitSyncErrorCheck(sb, manifest, bodyIndent, noThrow);
-                sb.AppendLine($"{bodyIndent}guard let __val = {enumName}(rawValue: __raw) else {{");
-                sb.AppendLine($"{bodyIndent}    preconditionFailure(\"Invalid raw value \\(__raw) for {returnType.Name}\")");
-                sb.AppendLine($"{bodyIndent}}}");
-                sb.AppendLine($"{bodyIndent}return __val");
+                sb.AppendLine($"{bodyIndent}return {enumName}(rawValue: __raw)");
                 break;
             }
 

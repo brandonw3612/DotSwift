@@ -11,8 +11,9 @@ namespace DotSwift.Tool.Generators.Swift;
 internal static class SwiftModelEmitter
 {
     /// <summary>
-    /// Emits a public raw-value Swift <c>enum</c> conforming to <c>Sendable, Equatable, Hashable, Codable</c>
-    /// together with directional binary wire helpers.
+    /// Emits a Swift <c>OptionSet</c> struct (for <c>[Flags]</c> enums) or an open <c>RawRepresentable</c>
+    /// Swift <c>enum</c> with a fallback <c>unknown(RawValue)</c> case (for regular enums),
+    /// conforming to <c>Sendable, Equatable, Hashable, Codable</c> together with directional binary wire helpers.
     /// </summary>
     /// <param name="sb">The destination Swift source builder.</param>
     /// <param name="exportedEnum">The enum manifest descriptor.</param>
@@ -22,13 +23,15 @@ internal static class SwiftModelEmitter
         string enumName = SwiftFormatting.EscapeIdentifier(exportedEnum.Name);
 
         SwiftFormatting.EmitDocComment(sb, exportedEnum.Doc, string.Empty);
-        sb.AppendLine($"public enum {enumName}: {rawType}, Sendable, Equatable, Hashable, Codable {{");
-        foreach (var member in exportedEnum.Members)
+
+        if (exportedEnum.IsFlags)
         {
-            SwiftFormatting.EmitDocComment(sb, member.Doc, "    ");
-            sb.AppendLine($"    case {SwiftFormatting.EscapeIdentifier(member.Name)} = {member.RawValue}");
+            EmitFlagsOptionSet(sb, exportedEnum, enumName, rawType);
         }
-        sb.AppendLine("}");
+        else
+        {
+            EmitOpenEnum(sb, exportedEnum, enumName, rawType);
+        }
 
         if (exportedEnum.FlowsToSwift || exportedEnum.FlowsFromSwift)
         {
@@ -37,11 +40,7 @@ internal static class SwiftModelEmitter
             if (exportedEnum.FlowsToSwift)
             {
                 sb.AppendLine($"    static func _dotSwiftRead(from reader: inout DotSwiftWireReader) -> {enumName} {{");
-                sb.AppendLine($"        let raw = reader.{SwiftFormatting.GetPrimitiveReadMethod(exportedEnum.UnderlyingType)}()");
-                sb.AppendLine($"        guard let value = {enumName}(rawValue: raw) else {{");
-                sb.AppendLine($"            preconditionFailure(\"Invalid raw value \\(raw) for {exportedEnum.Name}\")");
-                sb.AppendLine("        }");
-                sb.AppendLine("        return value");
+                sb.AppendLine($"        return {enumName}(rawValue: reader.{SwiftFormatting.GetPrimitiveReadMethod(exportedEnum.UnderlyingType)}())");
                 sb.AppendLine("    }");
             }
             if (exportedEnum.FlowsToSwift && exportedEnum.FlowsFromSwift)
@@ -56,6 +55,120 @@ internal static class SwiftModelEmitter
             }
             sb.AppendLine("}");
         }
+    }
+
+    private static void EmitFlagsOptionSet(
+        StringBuilder sb,
+        ExportedEnumManifest exportedEnum,
+        string enumName,
+        string rawType)
+    {
+        sb.AppendLine($"public struct {enumName}: OptionSet, Sendable, Equatable, Hashable, Codable {{");
+        sb.AppendLine($"    public let rawValue: {rawType}");
+        sb.AppendLine();
+        sb.AppendLine($"    public init(rawValue: {rawType}) {{");
+        sb.AppendLine("        self.rawValue = rawValue");
+        sb.AppendLine("    }");
+
+        if (exportedEnum.Members.Count > 0)
+        {
+            sb.AppendLine();
+            foreach (var member in exportedEnum.Members)
+            {
+                SwiftFormatting.EmitDocComment(sb, member.Doc, "    ");
+                string valueExpr = member.RawValue == "0"
+                    ? $"{enumName}([])"
+                    : $"{enumName}(rawValue: {member.RawValue})";
+                sb.AppendLine($"    public static let {SwiftFormatting.EscapeIdentifier(member.Name)} = {valueExpr}");
+            }
+        }
+
+        sb.AppendLine("}");
+    }
+
+    private static void EmitOpenEnum(
+        StringBuilder sb,
+        ExportedEnumManifest exportedEnum,
+        string enumName,
+        string rawType)
+    {
+        var primaryMembers = new List<ExportedEnumMemberManifest>(exportedEnum.Members.Count);
+        var aliasMembers = new List<(ExportedEnumMemberManifest Member, string TargetSwiftName)>();
+        var primaryByRawValue = new Dictionary<string, string>(StringComparer.Ordinal);
+        var usedCaseNames = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var member in exportedEnum.Members)
+        {
+            usedCaseNames.Add(member.Name);
+            if (primaryByRawValue.TryGetValue(member.RawValue, out string? existingSwiftName))
+            {
+                aliasMembers.Add((member, existingSwiftName));
+            }
+            else
+            {
+                primaryByRawValue[member.RawValue] = member.Name;
+                primaryMembers.Add(member);
+            }
+        }
+
+        string unknownCaseName = "unknown";
+        if (usedCaseNames.Contains(unknownCaseName))
+        {
+            unknownCaseName = "unknownValue";
+            int suffix = 1;
+            while (usedCaseNames.Contains(unknownCaseName))
+            {
+                unknownCaseName = $"unknownValue{suffix++}";
+            }
+        }
+
+        sb.AppendLine($"public enum {enumName}: RawRepresentable, Sendable, Equatable, Hashable, Codable {{");
+        foreach (var member in primaryMembers)
+        {
+            SwiftFormatting.EmitDocComment(sb, member.Doc, "    ");
+            sb.AppendLine($"    case {SwiftFormatting.EscapeIdentifier(member.Name)}");
+        }
+        sb.AppendLine($"    case {unknownCaseName}({rawType})");
+
+        if (aliasMembers.Count > 0)
+        {
+            sb.AppendLine();
+            foreach (var (alias, targetName) in aliasMembers)
+            {
+                SwiftFormatting.EmitDocComment(sb, alias.Doc, "    ");
+                sb.AppendLine($"    public static let {SwiftFormatting.EscapeIdentifier(alias.Name)}: {enumName} = .{SwiftFormatting.EscapeIdentifier(targetName)}");
+            }
+        }
+
+        sb.AppendLine();
+        sb.AppendLine($"    public init(rawValue: {rawType}) {{");
+        if (primaryMembers.Count == 0)
+        {
+            sb.AppendLine($"        self = .{unknownCaseName}(rawValue)");
+        }
+        else
+        {
+            sb.AppendLine("        switch rawValue {");
+            foreach (var member in primaryMembers)
+            {
+                sb.AppendLine($"        case {member.RawValue}: self = .{SwiftFormatting.EscapeIdentifier(member.Name)}");
+            }
+            sb.AppendLine($"        default: self = .{unknownCaseName}(rawValue)");
+            sb.AppendLine("        }");
+        }
+        sb.AppendLine("    }");
+
+        sb.AppendLine();
+        sb.AppendLine($"    public var rawValue: {rawType} {{");
+        sb.AppendLine("        switch self {");
+        foreach (var member in primaryMembers)
+        {
+            sb.AppendLine($"        case .{SwiftFormatting.EscapeIdentifier(member.Name)}: return {member.RawValue}");
+        }
+        sb.AppendLine($"        case .{unknownCaseName}(let raw): return raw");
+        sb.AppendLine("        }");
+        sb.AppendLine("    }");
+        sb.AppendLine("}");
     }
 
     /// <summary>

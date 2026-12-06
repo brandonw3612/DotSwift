@@ -33,6 +33,9 @@ internal static class WellKnownTypes
     /// <summary>Fully qualified name of <see cref="System.IDisposable"/>.</summary>
     public const string Disposable = "System.IDisposable";
 
+    /// <summary>Fully qualified name of <see cref="System.FlagsAttribute"/>.</summary>
+    public const string FlagsAttribute = "System.FlagsAttribute";
+
     /// <summary>Fully qualified name of <see cref="System.Threading.CancellationToken"/>.</summary>
     public const string CancellationToken = "System.Threading.CancellationToken";
 
