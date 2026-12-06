@@ -72,6 +72,27 @@ internal sealed class SwiftTypeCatalog
         => TypeContainsObject(type, new HashSet<string>(StringComparer.Ordinal));
 
     /// <summary>
+    /// Determines whether decoding <paramref name="dto"/> from <c>DotSwiftWireReader</c> can throw in Swift
+    /// (occurs if and only if decoding may invoke <c>readURL()</c>).
+    /// </summary>
+    public bool DtoReadCanThrow(ExportedDtoManifest dto)
+        => DtoContainsUri(dto, new HashSet<string>(StringComparer.Ordinal));
+
+    /// <summary>
+    /// Determines whether decoding <paramref name="union"/> from <c>DotSwiftWireReader</c> can throw in Swift
+    /// (occurs if and only if decoding may invoke <c>readURL()</c>).
+    /// </summary>
+    public bool UnionReadCanThrow(ExportedUnionManifest union)
+        => UnionContainsUri(union, new HashSet<string>(StringComparer.Ordinal));
+
+    /// <summary>
+    /// Determines whether decoding a value of <paramref name="type"/> from <c>DotSwiftWireReader</c> can throw in Swift
+    /// (occurs if and only if decoding may invoke <c>readURL()</c>).
+    /// </summary>
+    public bool TypeReadCanThrow(TypeRefManifest type)
+        => TypeContainsUri(type, new HashSet<string>(StringComparer.Ordinal));
+
+    /// <summary>
     /// Detects whether a Swift value-type <c>enum</c> union directly embeds itself through
     /// inline struct or optional fields (requiring Swift <c>indirect enum</c> to break infinite value layout).
     /// Heap-backed containers (<c>Array</c>, <c>Set</c>, <c>Dictionary</c>) and <c>Object</c> handles break layout cycles.
@@ -217,6 +238,30 @@ internal sealed class SwiftTypeCatalog
             || (type.ValueType is not null && TypeContainsCallback(type.ValueType, visited)),
         "Dto" => type.Name is not null && Dtos.TryGetValue(type.Name, out var nestedDto) && DtoContainsCallback(nestedDto, visited),
         "Union" => type.Name is not null && Unions.TryGetValue(type.Name, out var nestedUnion) && UnionContainsCallback(nestedUnion, visited),
+        _ => false
+    };
+
+    private bool DtoContainsUri(ExportedDtoManifest dto, HashSet<string> visited)
+    {
+        if (!visited.Add("D:" + dto.Name)) return false;
+        return dto.Fields.Any(field => TypeContainsUri(field.Type, visited));
+    }
+
+    private bool UnionContainsUri(ExportedUnionManifest union, HashSet<string> visited)
+    {
+        if (!visited.Add("U:" + union.Name)) return false;
+        return union.Variants.Any(variant => variant.PayloadType is not null && TypeContainsUri(variant.PayloadType, visited));
+    }
+
+    private bool TypeContainsUri(TypeRefManifest type, HashSet<string> visited) => type.Kind switch
+    {
+        "Uri" => true,
+        "Optional" or "List" or "Set" => type.ElementType is not null && TypeContainsUri(type.ElementType, visited),
+        "Dictionary" =>
+            (type.KeyType is not null && TypeContainsUri(type.KeyType, visited))
+            || (type.ValueType is not null && TypeContainsUri(type.ValueType, visited)),
+        "Dto" => type.Name is not null && Dtos.TryGetValue(type.Name, out var nestedDto) && DtoContainsUri(nestedDto, visited),
+        "Union" => type.Name is not null && Unions.TryGetValue(type.Name, out var nestedUnion) && UnionContainsUri(nestedUnion, visited),
         _ => false
     };
 }

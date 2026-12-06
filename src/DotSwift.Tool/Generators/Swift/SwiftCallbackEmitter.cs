@@ -118,41 +118,53 @@ internal static class SwiftCallbackEmitter
             sb.AppendLine($"{indent}        let __taskPtr = Unmanaged.passRetained(__taskBox).toOpaque()");
 
             var argVars = new List<string>(parameters.Count);
+            bool argsReadCanThrow = parameters.Any(p => catalog.TypeReadCanThrow(p.Type));
+            string taskIndent = argsReadCanThrow ? indent + "            " : indent + "        ";
+            if (argsReadCanThrow)
+            {
+                sb.AppendLine($"{indent}        do {{");
+            }
             if (parameters.Count > 0)
             {
-                sb.AppendLine($"{indent}        var __reader = DotSwiftWireReader(data: argsData, length: argsLen)");
+                sb.AppendLine($"{taskIndent}var __reader = DotSwiftWireReader(data: argsData, length: argsLen)");
                 for (int i = 0; i < parameters.Count; i++)
                 {
                     string argVar = $"__arg_{tempId++}";
                     argVars.Add(argVar);
-                    SwiftWireCodecEmitter.EmitReadValue(sb, parameters[i].Type, argVar, "__reader", indent + "        ", ref tempId);
+                    SwiftWireCodecEmitter.EmitReadValue(sb, parameters[i].Type, argVar, "__reader", taskIndent, catalog, ref tempId);
                 }
             }
 
-            sb.AppendLine($"{indent}        let __task = Task {{");
-            sb.AppendLine($"{indent}            do {{");
+            sb.AppendLine($"{taskIndent}let __task = Task {{");
+            sb.AppendLine($"{taskIndent}    do {{");
             string callExpr = $"try await __box.value({string.Join(", ", argVars)})";
             if (isVoid)
             {
-                sb.AppendLine($"{indent}                {callExpr}");
-                sb.AppendLine($"{indent}                __completion.succeedEmpty()");
+                sb.AppendLine($"{taskIndent}        {callExpr}");
+                sb.AppendLine($"{taskIndent}        __completion.succeedEmpty()");
             }
             else
             {
-                sb.AppendLine($"{indent}                let __ret = {callExpr}");
-                sb.AppendLine($"{indent}                var __w = DotSwiftWireWriter()");
+                sb.AppendLine($"{taskIndent}        let __ret = {callExpr}");
+                sb.AppendLine($"{taskIndent}        var __w = DotSwiftWireWriter()");
                 if (catalog.TypeWriteCanThrow(returnType))
                 {
-                    sb.AppendLine($"{indent}                defer {{ __w._releaseBorrowedHandles() }}");
+                    sb.AppendLine($"{taskIndent}        defer {{ __w._releaseBorrowedHandles() }}");
                 }
-                SwiftWireCodecEmitter.EmitWriteValue(sb, returnType, "__ret", "__w", indent + "                ", catalog, ref tempId);
-                sb.AppendLine($"{indent}                __completion.succeed(bytes: __w.bytes)");
+                SwiftWireCodecEmitter.EmitWriteValue(sb, returnType, "__ret", "__w", taskIndent + "        ", catalog, ref tempId);
+                sb.AppendLine($"{taskIndent}        __completion.succeed(bytes: __w.bytes)");
             }
-            sb.AppendLine($"{indent}            }} catch {{");
-            sb.AppendLine($"{indent}                __completion.fail(error)");
-            sb.AppendLine($"{indent}            }}");
-            sb.AppendLine($"{indent}        }}");
-            sb.AppendLine($"{indent}        __taskBox.setTask(__task)");
+            sb.AppendLine($"{taskIndent}    }} catch {{");
+            sb.AppendLine($"{taskIndent}        __completion.fail(error)");
+            sb.AppendLine($"{taskIndent}    }}");
+            sb.AppendLine($"{taskIndent}}}");
+            sb.AppendLine($"{taskIndent}__taskBox.setTask(__task)");
+            if (argsReadCanThrow)
+            {
+                sb.AppendLine($"{indent}        }} catch {{");
+                sb.AppendLine($"{indent}            __completion.fail(error)");
+                sb.AppendLine($"{indent}        }}");
+            }
             sb.AppendLine($"{indent}        return __taskPtr");
             sb.AppendLine($"{indent}    }},");
             sb.AppendLine($"{indent}    cancel_task: _dotSwiftCancelTask,");
@@ -181,7 +193,7 @@ internal static class SwiftCallbackEmitter
                 {
                     string argVar = $"__arg_{tempId++}";
                     argVars.Add(argVar);
-                    SwiftWireCodecEmitter.EmitReadValue(sb, parameters[i].Type, argVar, "__reader", indent + "            ", ref tempId);
+                    SwiftWireCodecEmitter.EmitReadValue(sb, parameters[i].Type, argVar, "__reader", indent + "            ", catalog, ref tempId);
                 }
             }
 
@@ -260,7 +272,7 @@ internal static class SwiftCallbackEmitter
                     sb.AppendLine($"                case {property.SetterMethodId.Value}:");
                     sb.AppendLine("                    var __reader = DotSwiftWireReader(data: argsData, length: argsLen)");
                     string valVar = $"__val_{tempId++}";
-                    SwiftWireCodecEmitter.EmitReadValue(sb, property.Type, valVar, "__reader", "                    ", ref tempId);
+                    SwiftWireCodecEmitter.EmitReadValue(sb, property.Type, valVar, "__reader", "                    ", catalog, ref tempId);
                     sb.AppendLine($"                    try __box.value.set{SwiftFormatting.ToUpperCamelCase(property.Name)}({valVar})");
                 }
             }
@@ -278,7 +290,7 @@ internal static class SwiftCallbackEmitter
                     {
                         var p = method.Parameters[i];
                         string argVar = $"__arg_{tempId++}";
-                        SwiftWireCodecEmitter.EmitReadValue(sb, p.Type, argVar, "__reader", "                    ", ref tempId);
+                        SwiftWireCodecEmitter.EmitReadValue(sb, p.Type, argVar, "__reader", "                    ", catalog, ref tempId);
                         argExprs.Add($"{SwiftFormatting.EscapeIdentifier(p.Name)}: {argVar}");
                     }
                 }
@@ -337,42 +349,54 @@ internal static class SwiftCallbackEmitter
 
                 sb.AppendLine($"            case {method.MethodId}:");
                 var argExprs = new List<string>(method.Parameters.Count);
+                bool argsReadCanThrow = method.Parameters.Any(p => catalog.TypeReadCanThrow(p.Type));
+                string caseIndent = argsReadCanThrow ? "                    " : "                ";
+                if (argsReadCanThrow)
+                {
+                    sb.AppendLine("                do {");
+                }
                 if (method.Parameters.Count > 0)
                 {
-                    sb.AppendLine("                var __reader = DotSwiftWireReader(data: argsData, length: argsLen)");
+                    sb.AppendLine($"{caseIndent}var __reader = DotSwiftWireReader(data: argsData, length: argsLen)");
                     for (int i = 0; i < method.Parameters.Count; i++)
                     {
                         var p = method.Parameters[i];
                         string argVar = $"__arg_{tempId++}";
-                        SwiftWireCodecEmitter.EmitReadValue(sb, p.Type, argVar, "__reader", "                ", ref tempId);
+                        SwiftWireCodecEmitter.EmitReadValue(sb, p.Type, argVar, "__reader", caseIndent, catalog, ref tempId);
                         argExprs.Add($"{SwiftFormatting.EscapeIdentifier(p.Name)}: {argVar}");
                     }
                 }
 
                 string callExpr = $"try await __box.value.{SwiftFormatting.EscapeIdentifier(method.SwiftName)}({string.Join(", ", argExprs)})";
-                sb.AppendLine("                let __task = Task {");
-                sb.AppendLine("                    do {");
+                sb.AppendLine($"{caseIndent}let __task = Task {{");
+                sb.AppendLine($"{caseIndent}    do {{");
                 if (method.ReturnType.Kind == "Void")
                 {
-                    sb.AppendLine($"                        {callExpr}");
-                    sb.AppendLine("                        __completion.succeedEmpty()");
+                    sb.AppendLine($"{caseIndent}        {callExpr}");
+                    sb.AppendLine($"{caseIndent}        __completion.succeedEmpty()");
                 }
                 else
                 {
-                    sb.AppendLine($"                        let __ret = {callExpr}");
-                    sb.AppendLine("                        var __w = DotSwiftWireWriter()");
+                    sb.AppendLine($"{caseIndent}        let __ret = {callExpr}");
+                    sb.AppendLine($"{caseIndent}        var __w = DotSwiftWireWriter()");
                     if (catalog.TypeWriteCanThrow(method.ReturnType))
                     {
-                        sb.AppendLine("                        defer { __w._releaseBorrowedHandles() }");
+                        sb.AppendLine($"{caseIndent}        defer {{ __w._releaseBorrowedHandles() }}");
                     }
-                    SwiftWireCodecEmitter.EmitWriteValue(sb, method.ReturnType, "__ret", "__w", "                        ", catalog, ref tempId);
-                    sb.AppendLine("                        __completion.succeed(bytes: __w.bytes)");
+                    SwiftWireCodecEmitter.EmitWriteValue(sb, method.ReturnType, "__ret", "__w", caseIndent + "        ", catalog, ref tempId);
+                    sb.AppendLine($"{caseIndent}        __completion.succeed(bytes: __w.bytes)");
                 }
-                sb.AppendLine("                    } catch {");
-                sb.AppendLine("                        __completion.fail(error)");
-                sb.AppendLine("                    }");
-                sb.AppendLine("                }");
-                sb.AppendLine("                __taskBox.setTask(__task)");
+                sb.AppendLine($"{caseIndent}    }} catch {{");
+                sb.AppendLine($"{caseIndent}        __completion.fail(error)");
+                sb.AppendLine($"{caseIndent}    }}");
+                sb.AppendLine($"{caseIndent}}}");
+                sb.AppendLine($"{caseIndent}__taskBox.setTask(__task)");
+                if (argsReadCanThrow)
+                {
+                    sb.AppendLine("                } catch {");
+                    sb.AppendLine("                    __completion.fail(error)");
+                    sb.AppendLine("                }");
+                }
             }
 
             sb.AppendLine("            default:");

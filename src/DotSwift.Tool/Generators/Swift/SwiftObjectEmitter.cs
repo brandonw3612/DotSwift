@@ -194,7 +194,7 @@ internal static class SwiftObjectEmitter
         {
             if (!isFirstMember) sb.AppendLine();
             isFirstMember = false;
-            SwiftMethodEmitter.EmitEventMethod(sb, manifest, exportedEvent, isInstance: true, ref tempId, protocolSelfTypeName: exportedObject.Name);
+            SwiftMethodEmitter.EmitEventMethod(sb, manifest, exportedEvent, isInstance: true, catalog, ref tempId, protocolSelfTypeName: exportedObject.Name);
             string elementSwiftType = SwiftFormatting.FormatEventElementType(exportedEvent);
             string escapedEventName = SwiftFormatting.EscapeIdentifier(exportedEvent.SwiftEventName);
             sb.AppendLine();
@@ -373,13 +373,13 @@ internal static class SwiftObjectEmitter
         foreach (var exportedEvent in exportedObject.InstanceEvents)
         {
             sb.AppendLine();
-            SwiftMethodEmitter.EmitEventMethod(sb, manifest, exportedEvent, isInstance: true, ref tempId);
+            SwiftMethodEmitter.EmitEventMethod(sb, manifest, exportedEvent, isInstance: true, catalog, ref tempId);
         }
 
         foreach (var exportedEvent in exportedObject.StaticEvents)
         {
             sb.AppendLine();
-            SwiftMethodEmitter.EmitEventMethod(sb, manifest, exportedEvent, isInstance: false, ref tempId);
+            SwiftMethodEmitter.EmitEventMethod(sb, manifest, exportedEvent, isInstance: false, catalog, ref tempId);
         }
 
         sb.AppendLine("}");
@@ -751,7 +751,7 @@ internal static class SwiftObjectEmitter
             sb.AppendLine($"            let __selfLease = {selfBorrowLease}");
             sb.AppendLine("            defer { __selfLease.release() }");
             sb.AppendLine($"            var __err = {bufferType}(data: nil, length: 0)");
-            SwiftMethodEmitter.EmitSyncReturnHandling(sb, manifest, property.Type, $"{property.GetterEntryPoint}(__selfLease.pointer, &__err)", "            ", noThrow: false, ref tempId);
+            SwiftMethodEmitter.EmitSyncReturnHandling(sb, manifest, property.Type, $"{property.GetterEntryPoint}(__selfLease.pointer, &__err)", "            ", noThrow: false, catalog, ref tempId);
             sb.AppendLine("        }");
             sb.AppendLine("    }");
         }

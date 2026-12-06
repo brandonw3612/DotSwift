@@ -239,13 +239,14 @@ internal static class SwiftModelEmitter
             sb.AppendLine($"internal extension {dtoName} {{");
             if (dto.FlowsToSwift)
             {
-                sb.AppendLine($"    static func _dotSwiftRead(from reader: inout DotSwiftWireReader) -> {dtoName} {{");
+                string readThrows = catalog.DtoReadCanThrow(dto) ? " throws" : string.Empty;
+                sb.AppendLine($"    static func _dotSwiftRead(from reader: inout DotSwiftWireReader){readThrows} -> {dtoName} {{");
                 var fieldVars = new string[dto.Fields.Count];
                 for (int i = 0; i < dto.Fields.Count; i++)
                 {
                     string varName = $"__f_{i}";
                     fieldVars[i] = varName;
-                    SwiftWireCodecEmitter.EmitReadValue(sb, dto.Fields[i].Type, varName, "reader", "        ", ref tempId);
+                    SwiftWireCodecEmitter.EmitReadValue(sb, dto.Fields[i].Type, varName, "reader", "        ", catalog, ref tempId);
                 }
                 string initArgs = string.Join(", ", dto.Fields.Select((field, idx) => $"{SwiftFormatting.EscapeIdentifier(field.Name)}: {fieldVars[idx]}"));
                 sb.AppendLine($"        return {dtoName}({initArgs})");
@@ -338,7 +339,8 @@ internal static class SwiftModelEmitter
             sb.AppendLine($"internal extension {unionName} {{");
             if (union.FlowsToSwift)
             {
-                sb.AppendLine($"    static func _dotSwiftRead(from reader: inout DotSwiftWireReader) -> {unionName} {{");
+                string readThrows = catalog.UnionReadCanThrow(union) ? " throws" : string.Empty;
+                sb.AppendLine($"    static func _dotSwiftRead(from reader: inout DotSwiftWireReader){readThrows} -> {unionName} {{");
                 sb.AppendLine("        let __tag = reader.readInt32()");
                 sb.AppendLine("        switch __tag {");
                 foreach (var variant in union.Variants)
@@ -348,7 +350,7 @@ internal static class SwiftModelEmitter
                     if (variant.PayloadType is not null)
                     {
                         string payloadVar = $"__p_{variant.Tag}";
-                        SwiftWireCodecEmitter.EmitReadValue(sb, variant.PayloadType, payloadVar, "reader", "            ", ref tempId);
+                        SwiftWireCodecEmitter.EmitReadValue(sb, variant.PayloadType, payloadVar, "reader", "            ", catalog, ref tempId);
                         sb.AppendLine($"            return .{caseName}({payloadVar})");
                     }
                     else

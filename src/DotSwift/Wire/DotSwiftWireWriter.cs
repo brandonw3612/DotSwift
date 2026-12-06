@@ -223,7 +223,9 @@ public unsafe ref struct DotSwiftWireWriter
     public void WriteDecimal(decimal value) => WriteString(value.ToString(CultureInfo.InvariantCulture));
 
     /// <summary>
-    /// Writes a non-nullable <see cref="Uri"/> as its original UTF-8 string representation.
+    /// Writes a non-nullable <see cref="Uri"/> as its UTF-8 string representation,
+    /// using <see cref="Uri.AbsoluteUri"/> (RFC 3986 percent-encoded) for absolute URIs
+    /// and <see cref="Uri.OriginalString"/> for relative URIs.
     /// </summary>
     /// <param name="value">The <see cref="Uri"/> to write.</param>
     /// <exception cref="NullReferenceException">
@@ -236,7 +238,7 @@ public unsafe ref struct DotSwiftWireWriter
             throw new NullReferenceException("Cannot serialize null for a non-nullable Uri.");
         }
 
-        WriteString(value.OriginalString);
+        WriteString(value.IsAbsoluteUri ? value.AbsoluteUri : value.OriginalString);
     }
 
     /// <summary>

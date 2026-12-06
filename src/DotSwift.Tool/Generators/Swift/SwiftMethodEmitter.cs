@@ -318,6 +318,7 @@ internal static class SwiftMethodEmitter
         string cCall,
         string bodyIndent,
         bool noThrow,
+        SwiftTypeCatalog catalog,
         ref int tempId)
     {
         if (returnType.UsesBinaryWire)
@@ -331,8 +332,20 @@ internal static class SwiftMethodEmitter
                 cleanupStatementOnError: $"if __resBuf.data != nil {{ {manifest.FreeBufferEntryPoint}(__resBuf) }}");
             sb.AppendLine($"{bodyIndent}defer {{ {manifest.FreeBufferEntryPoint}(__resBuf) }}");
             sb.AppendLine($"{bodyIndent}var __reader = DotSwiftWireReader(data: __resBuf.data, length: __resBuf.length)");
-            SwiftWireCodecEmitter.EmitReadValue(sb, returnType, "__decoded", "__reader", bodyIndent, ref tempId);
-            sb.AppendLine($"{bodyIndent}return __decoded");
+            if (noThrow && catalog.TypeReadCanThrow(returnType))
+            {
+                sb.AppendLine($"{bodyIndent}do {{");
+                SwiftWireCodecEmitter.EmitReadValue(sb, returnType, "__decoded", "__reader", bodyIndent + "    ", catalog, ref tempId);
+                sb.AppendLine($"{bodyIndent}    return __decoded");
+                sb.AppendLine($"{bodyIndent}}} catch {{");
+                sb.AppendLine($"{bodyIndent}    fatalError(\"Unexpected error decoding return value in NoThrow method: \\(error)\")");
+                sb.AppendLine($"{bodyIndent}}}");
+            }
+            else
+            {
+                SwiftWireCodecEmitter.EmitReadValue(sb, returnType, "__decoded", "__reader", bodyIndent, catalog, ref tempId);
+                sb.AppendLine($"{bodyIndent}return __decoded");
+            }
             return;
         }
 
@@ -460,7 +473,7 @@ internal static class SwiftMethodEmitter
         string keepAliveArg = FormatKeepAliveArg(keepAliveItems);
         sb.AppendLine($"{baseIndent}let __box = _DotSwiftStreamBox<{elementSwiftType}>(continuation: continuation{keepAliveArg}) {{ __data, __len in");
         sb.AppendLine($"{baseIndent}    var __reader = DotSwiftWireReader(data: __data, length: __len)");
-        SwiftWireCodecEmitter.EmitReadValue(sb, method.ReturnType, "__decoded", "__reader", baseIndent + "    ", ref tempId);
+        SwiftWireCodecEmitter.EmitReadValue(sb, method.ReturnType, "__decoded", "__reader", baseIndent + "    ", catalog, ref tempId);
         sb.AppendLine($"{baseIndent}    return __decoded");
         sb.AppendLine($"{baseIndent}}}");
         sb.AppendLine($"{baseIndent}continuation.onTermination = {{ [weak __box] _ in");
@@ -520,6 +533,7 @@ internal static class SwiftMethodEmitter
         ExportManifest manifest,
         ExportedEventManifest exportedEvent,
         bool isInstance,
+        SwiftTypeCatalog catalog,
         ref int tempId,
         string? protocolSelfTypeName = null)
     {
@@ -563,7 +577,7 @@ internal static class SwiftMethodEmitter
         {
             sb.AppendLine($"{baseIndent}let __box = _DotSwiftStreamBox<{elementSwiftType}>(continuation: continuation{keepAliveArg}) {{ __data, __len in");
             sb.AppendLine($"{baseIndent}    var __reader = DotSwiftWireReader(data: __data, length: __len)");
-            SwiftWireCodecEmitter.EmitReadValue(sb, exportedEvent.Payload[0].Type, "__decoded", "__reader", baseIndent + "    ", ref tempId);
+            SwiftWireCodecEmitter.EmitReadValue(sb, exportedEvent.Payload[0].Type, "__decoded", "__reader", baseIndent + "    ", catalog, ref tempId);
             sb.AppendLine($"{baseIndent}    return __decoded");
             sb.AppendLine($"{baseIndent}}}");
         }
@@ -576,7 +590,7 @@ internal static class SwiftMethodEmitter
             {
                 var item = exportedEvent.Payload[i];
                 string itemVar = $"__item_{i}";
-                SwiftWireCodecEmitter.EmitReadValue(sb, item.Type, itemVar, "__reader", baseIndent + "    ", ref tempId);
+                SwiftWireCodecEmitter.EmitReadValue(sb, item.Type, itemVar, "__reader", baseIndent + "    ", catalog, ref tempId);
                 tupleItems.Add(!string.IsNullOrWhiteSpace(item.Label)
                     ? $"{SwiftFormatting.EscapeIdentifier(item.Label!)}: {itemVar}"
                     : itemVar);
@@ -713,7 +727,7 @@ internal static class SwiftMethodEmitter
         {
             sb.AppendLine($"{bodyIndent}let __box = _DotSwiftAsyncBox<{swiftReturnType}>(continuation: continuation{keepAliveArg}) {{ __data, __len in");
             sb.AppendLine($"{bodyIndent}    var __reader = DotSwiftWireReader(data: __data, length: __len)");
-            SwiftWireCodecEmitter.EmitReadValue(sb, method.ReturnType, "__decoded", "__reader", bodyIndent + "    ", ref tempId);
+            SwiftWireCodecEmitter.EmitReadValue(sb, method.ReturnType, "__decoded", "__reader", bodyIndent + "    ", catalog, ref tempId);
             sb.AppendLine($"{bodyIndent}    return __decoded");
             sb.AppendLine($"{bodyIndent}}}");
         }
@@ -824,7 +838,7 @@ internal static class SwiftMethodEmitter
 
         string bodyIndent = new(' ', indentLevel * 4);
         string cCall = $"{method.EntryPoint}({string.Join(", ", callArgs)})";
-        EmitSyncReturnHandling(sb, manifest, method.ReturnType, cCall, bodyIndent, noThrow, ref tempId);
+        EmitSyncReturnHandling(sb, manifest, method.ReturnType, cCall, bodyIndent, noThrow, catalog, ref tempId);
 
         CloseParameterClosures(sb, openClosures, ref indentLevel);
         sb.AppendLine("    }");

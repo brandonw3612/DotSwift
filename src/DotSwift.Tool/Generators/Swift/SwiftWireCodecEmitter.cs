@@ -172,6 +172,7 @@ internal static class SwiftWireCodecEmitter
         string targetVariable,
         string readerName,
         string indent,
+        SwiftTypeCatalog catalog,
         ref int tempId)
     {
         switch (type.Kind)
@@ -193,16 +194,25 @@ internal static class SwiftWireCodecEmitter
             case "DateTimeOffset":
             case "TimeSpan":
             case "Decimal":
-            case "Uri":
             case "Data":
                 sb.AppendLine($"{indent}let {targetVariable} = {readerName}.{SwiftFormatting.GetPrimitiveReadMethod(type.Kind)}()");
                 break;
 
+            case "Uri":
+                sb.AppendLine($"{indent}let {targetVariable} = try {readerName}.readURL()");
+                break;
+
             case "Enum":
-            case "Dto":
-            case "Union":
                 sb.AppendLine($"{indent}let {targetVariable} = {SwiftFormatting.EscapeIdentifier(type.Name!)}._dotSwiftRead(from: &{readerName})");
                 break;
+
+            case "Dto":
+            case "Union":
+            {
+                string tryPrefix = catalog.TypeReadCanThrow(type) ? "try " : string.Empty;
+                sb.AppendLine($"{indent}let {targetVariable} = {tryPrefix}{SwiftFormatting.EscapeIdentifier(type.Name!)}._dotSwiftRead(from: &{readerName})");
+                break;
+            }
 
             case "Object":
                 sb.AppendLine($"{indent}let {targetVariable} = _dotSwiftRead_{SwiftFormatting.SanitizeHelperName(type.Name!)}(from: &{readerName})");
@@ -214,7 +224,7 @@ internal static class SwiftWireCodecEmitter
                 string innerVar = $"__opt_{tempId++}";
                 sb.AppendLine($"{indent}let {targetVariable}: {SwiftFormatting.ToSwiftType(type)}");
                 sb.AppendLine($"{indent}if {readerName}.readUInt8() != 0 {{");
-                EmitReadValue(sb, innerType, innerVar, readerName, indent + "    ", ref tempId);
+                EmitReadValue(sb, innerType, innerVar, readerName, indent + "    ", catalog, ref tempId);
                 sb.AppendLine($"{indent}    {targetVariable} = {innerVar}");
                 sb.AppendLine($"{indent}}} else {{");
                 sb.AppendLine($"{indent}    {targetVariable} = nil");
@@ -237,7 +247,7 @@ internal static class SwiftWireCodecEmitter
                 sb.AppendLine($"{indent}var {targetVariable}: [{SwiftFormatting.ToSwiftType(elementType)}] = []");
                 sb.AppendLine($"{indent}{targetVariable}.reserveCapacity({countVar})");
                 sb.AppendLine($"{indent}for _ in 0..<{countVar} {{");
-                EmitReadValue(sb, elementType, elementVar, readerName, indent + "    ", ref tempId);
+                EmitReadValue(sb, elementType, elementVar, readerName, indent + "    ", catalog, ref tempId);
                 sb.AppendLine($"{indent}    {targetVariable}.append({elementVar})");
                 sb.AppendLine($"{indent}}}");
                 break;
@@ -252,7 +262,7 @@ internal static class SwiftWireCodecEmitter
                 sb.AppendLine($"{indent}var {targetVariable}: Set<{SwiftFormatting.ToSwiftType(elementType)}> = []");
                 sb.AppendLine($"{indent}{targetVariable}.reserveCapacity({countVar})");
                 sb.AppendLine($"{indent}for _ in 0..<{countVar} {{");
-                EmitReadValue(sb, elementType, elementVar, readerName, indent + "    ", ref tempId);
+                EmitReadValue(sb, elementType, elementVar, readerName, indent + "    ", catalog, ref tempId);
                 sb.AppendLine($"{indent}    {targetVariable}.insert({elementVar})");
                 sb.AppendLine($"{indent}}}");
                 break;
@@ -269,8 +279,8 @@ internal static class SwiftWireCodecEmitter
                 sb.AppendLine($"{indent}var {targetVariable}: [{SwiftFormatting.ToSwiftType(keyType)}: {SwiftFormatting.ToSwiftType(valueType)}] = [:]");
                 sb.AppendLine($"{indent}{targetVariable}.reserveCapacity({countVar})");
                 sb.AppendLine($"{indent}for _ in 0..<{countVar} {{");
-                EmitReadValue(sb, keyType, keyVar, readerName, indent + "    ", ref tempId);
-                EmitReadValue(sb, valueType, valueVar, readerName, indent + "    ", ref tempId);
+                EmitReadValue(sb, keyType, keyVar, readerName, indent + "    ", catalog, ref tempId);
+                EmitReadValue(sb, valueType, valueVar, readerName, indent + "    ", catalog, ref tempId);
                 sb.AppendLine($"{indent}    {targetVariable}[{keyVar}] = {valueVar}");
                 sb.AppendLine($"{indent}}}");
                 break;

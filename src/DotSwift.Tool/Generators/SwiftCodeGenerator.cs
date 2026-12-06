@@ -132,7 +132,7 @@ public static class SwiftCodeGenerator
                 {
                     if (!isFirst) sb.AppendLine();
                     isFirst = false;
-                    SwiftMethodEmitter.EmitEventMethod(sb, manifest, exportedEvent, isInstance: false, ref tempId);
+                    SwiftMethodEmitter.EmitEventMethod(sb, manifest, exportedEvent, isInstance: false, catalog, ref tempId);
                 }
             }
 

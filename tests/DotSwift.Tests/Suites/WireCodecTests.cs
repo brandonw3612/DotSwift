@@ -132,4 +132,42 @@ public sealed class WireCodecTests
             }
         });
     }
+
+    [Fact]
+    public unsafe void WriteUri_EscapesAbsoluteUriAndPreservesRelativeUri()
+    {
+        var absWithSpace = new Uri("https://example.com/my file.txt?q=中文");
+        var relWithSpace = new Uri("relative/my file.txt", UriKind.Relative);
+
+        DotSwiftBuffer buffer;
+        var writer = new DotSwiftWireWriter();
+        try
+        {
+            writer.WriteUri(absWithSpace);
+            writer.WriteUri(relWithSpace);
+            buffer = writer.DetachBuffer();
+        }
+        catch
+        {
+            writer.Dispose();
+            throw;
+        }
+
+        try
+        {
+            var rawReader = new DotSwiftWireReader(buffer.Data, buffer.Length);
+            string encodedAbs = rawReader.ReadString();
+            string encodedRel = rawReader.ReadString();
+            Assert.Equal("https://example.com/my%20file.txt?q=%E4%B8%AD%E6%96%87", encodedAbs);
+            Assert.Equal("relative/my file.txt", encodedRel);
+
+            var uriReader = new DotSwiftWireReader(buffer.Data, buffer.Length);
+            Assert.Equal(absWithSpace, uriReader.ReadUri());
+            Assert.Equal(relWithSpace, uriReader.ReadUri());
+        }
+        finally
+        {
+            DotSwiftBuffer.Free(buffer);
+        }
+    }
 }

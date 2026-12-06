@@ -807,4 +807,228 @@ public sealed class GeneratorFeatureTests
             cShim,
             mainSwift);
     }
+
+    [Fact]
+    public void ReadUrl_ThrowsDotSwiftErrorOnInvalidUriInsteadOfCrashing()
+    {
+        string source = """
+            using System;
+            using System.Collections.Generic;
+            using System.Threading;
+            using System.Threading.Tasks;
+            using DotSwift.Attributes;
+
+            [assembly: SwiftUnion(typeof(UrlSafety.LinkChoice), typeof(UrlSafety.DirectLink), typeof(UrlSafety.NoLink))]
+
+            namespace UrlSafety
+            {
+                public sealed class LinkDto
+                {
+                    public Uri Target { get; set; } = new("https://example.com");
+                }
+
+                public abstract class LinkChoice { }
+                public sealed class DirectLink : LinkChoice
+                {
+                    public Uri Target { get; set; } = new("https://example.com");
+                }
+                public sealed class NoLink : LinkChoice { }
+
+                [SwiftExport]
+                public static class UrlApi
+                {
+                    public static Uri GetLink(int mode) => new("https://example.com");
+                    public static LinkDto GetDto(int mode) => new();
+                    public static LinkChoice GetChoice() => new DirectLink();
+                    public static Task<Uri> FetchLinkAsync(int mode, CancellationToken ct = default) => Task.FromResult(new Uri("https://example.com"));
+                    public static async IAsyncEnumerable<Uri> StreamLinksAsync(
+                        int mode,
+                        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default)
+                    {
+                        await Task.Yield();
+                        yield return new Uri("https://example.com");
+                    }
+                    public static Task VisitAsync(Func<Uri, Task> visitor) => visitor(new Uri("https://example.com"));
+                }
+            }
+            """;
+
+        var (diagnostics, _, manifestCs, outputCompilation) = GeneratorTestHarness.RunGeneratorWithCompilation(source);
+        GeneratorTestHarness.AssertNoErrors(diagnostics, outputCompilation);
+
+        var manifest = GeneratorTestHarness.ParseManifest(manifestCs);
+        var swiftFiles = SwiftCodeGenerator.GenerateSwiftFiles("CUrlMod", manifest);
+
+        string wireSwift = swiftFiles["Runtime/DotSwiftWire.swift"];
+        Assert.Contains("internal mutating func readURL() throws -> URL", wireSwift);
+        Assert.DoesNotContain("preconditionFailure(\"Invalid URL wire value:", wireSwift);
+        Assert.Contains("typeName: \"System.UriFormatException\"", wireSwift);
+
+        string dtoSwift = swiftFiles["Models/LinkDto.swift"];
+        Assert.Contains("static func _dotSwiftRead(from reader: inout DotSwiftWireReader) throws -> LinkDto", dtoSwift);
+
+        string unionSwift = swiftFiles["Models/LinkChoice.swift"];
+        Assert.Contains("static func _dotSwiftRead(from reader: inout DotSwiftWireReader) throws -> LinkChoice", unionSwift);
+
+        string getLinkEp = manifest.Methods.Single(m => m.SwiftMethodName == "getLink" && !m.IsAsync && !m.IsStream).EntryPoint;
+        string getDtoEp = manifest.Methods.Single(m => m.SwiftMethodName == "getDto").EntryPoint;
+        string getChoiceEp = manifest.Methods.Single(m => m.SwiftMethodName == "getChoice").EntryPoint;
+        string getLinkAsyncEp = manifest.Methods.Single(m => m.SwiftMethodName == "fetchLink" && m.IsAsync).EntryPoint;
+        string streamLinksEp = manifest.Methods.Single(m => m.SwiftMethodName == "streamLinks" && m.IsStream).EntryPoint;
+        string visitAsyncEp = manifest.Methods.Single(m => m.SwiftMethodName == "visit" && m.IsAsync).EntryPoint;
+
+        string bufType = $"{manifest.SymbolPrefix}_buffer";
+        string asyncCbType = $"{manifest.SymbolPrefix}_async_callback";
+        string asyncCbHandleType = $"{manifest.SymbolPrefix}_async_callback_handle";
+
+        string cShim = $$"""
+            #include <stdint.h>
+            #include <stdlib.h>
+            #include <string.h>
+            #include "CUrlMod.h"
+
+            static {{bufType}} encode_wire_string(const char* s) {
+                int32_t len = (int32_t)strlen(s);
+                int32_t total = 4 + len;
+                uint8_t* data = (uint8_t*)malloc((size_t)total);
+                memcpy(data, &len, 4);
+                if (len > 0) memcpy(data + 4, s, (size_t)len);
+                {{bufType}} b = { data, total };
+                return b;
+            }
+
+            static const char* payload_for_mode(int32_t mode) {
+                switch (mode) {
+                    case 0: return "https://example.com/my%20file.txt";
+                    case 1: return "https://example.com/my file.txt?q=hello world";
+                    case 2: return "relative/my file.txt";
+                    default: return "";
+                }
+            }
+
+            void {{manifest.FreeStringEntryPoint}}(char* ptr) { free(ptr); }
+            void {{manifest.FreeBufferEntryPoint}}({{bufType}} buffer) { free(buffer.data); }
+            {{bufType}} {{manifest.AllocBufferEntryPoint}}(int32_t length) {
+                uint8_t* data = length > 0 ? (uint8_t*)malloc((size_t)length) : NULL;
+                {{bufType}} b = { data, length };
+                return b;
+            }
+            void* {{manifest.CancelCreateEntryPoint}}(void) { return (void*)1; }
+            void {{manifest.CancelTriggerEntryPoint}}(void* handle) { (void)handle; }
+            void {{manifest.CancelReleaseEntryPoint}}(void* handle) { (void)handle; }
+
+            {{bufType}} {{getLinkEp}}(int32_t mode, {{bufType}}* out_error) {
+                (void)out_error;
+                return encode_wire_string(payload_for_mode(mode));
+            }
+
+            {{bufType}} {{getDtoEp}}(int32_t mode, {{bufType}}* out_error) {
+                (void)out_error;
+                return encode_wire_string(payload_for_mode(mode));
+            }
+
+            {{bufType}} {{getChoiceEp}}({{bufType}}* out_error) {
+                (void)out_error;
+                const char* s = "https://example.com/choice";
+                int32_t tag = 0;
+                int32_t len = (int32_t)strlen(s);
+                int32_t total = 4 + 4 + len;
+                uint8_t* data = (uint8_t*)malloc((size_t)total);
+                memcpy(data, &tag, 4);
+                memcpy(data + 4, &len, 4);
+                memcpy(data + 8, s, (size_t)len);
+                {{bufType}} b = { data, total };
+                return b;
+            }
+
+            void {{getLinkAsyncEp}}(int32_t mode, void* cancel_handle, void* context, {{asyncCbType}} callback) {
+                (void)cancel_handle;
+                callback(context, 0, encode_wire_string(payload_for_mode(mode)));
+            }
+
+            void {{streamLinksEp}}(int32_t mode, void* cancel_handle, void* context, {{asyncCbType}} callback) {
+                (void)cancel_handle;
+                callback(context, 0, encode_wire_string(payload_for_mode(mode)));
+                {{bufType}} empty = { NULL, 0 };
+                callback(context, 1, empty);
+            }
+
+            void {{visitAsyncEp}}({{asyncCbHandleType}} visitor, void* context, {{asyncCbType}} callback) {
+                if (visitor.release) visitor.release(visitor.context);
+                {{bufType}} empty = { NULL, 0 };
+                callback(context, 0, empty);
+            }
+            """;
+
+        string mainSwift = """
+            import Foundation
+
+            func fail(_ msg: String) -> Never {
+                fputs("FAILURE: \(msg)\n", stderr)
+                exit(1)
+            }
+
+            let sem = DispatchSemaphore(value: 0)
+            Task.detached {
+                do {
+                    // Valid encoded, unescaped with spaces, and relative with spaces must all succeed
+                    let u0 = try UrlApi.getLink(mode: 0)
+                    if u0.absoluteString != "https://example.com/my%20file.txt" { fail("Unexpected u0: \(u0)") }
+                    let u1 = try UrlApi.getLink(mode: 1)
+                    if !u1.absoluteString.contains("my%20file.txt") { fail("Unexpected u1: \(u1)") }
+                    let u2 = try UrlApi.getLink(mode: 2)
+                    if !u2.relativeString.contains("my%20file.txt") { fail("Unexpected u2: \(u2)") }
+
+                    // Empty URI must throw catchable DotSwiftError(System.UriFormatException), NOT crash!
+                    do {
+                        _ = try UrlApi.getLink(mode: 3)
+                        fail("Expected sync getLink(mode: 3) to throw")
+                    } catch let err as DotSwiftError where err.typeName == "System.UriFormatException" {
+                        // expected
+                    }
+
+                    // DTO containing invalid URI must throw catchable DotSwiftError
+                    do {
+                        _ = try UrlApi.getDto(mode: 3)
+                        fail("Expected getDto(mode: 3) to throw")
+                    } catch let err as DotSwiftError where err.typeName == "System.UriFormatException" {
+                        // expected
+                    }
+
+                    // Async method decoding invalid URI must resume with DotSwiftError
+                    do {
+                        _ = try await UrlApi.fetchLink(mode: 3)
+                        fail("Expected async fetchLink(mode: 3) to throw")
+                    } catch let err as DotSwiftError where err.typeName == "System.UriFormatException" {
+                        // expected
+                    }
+
+                    // AsyncThrowingStream decoding invalid URI must finish with DotSwiftError
+                    do {
+                        for try await _ in UrlApi.streamLinks(mode: 3) {
+                            fail("Should not yield invalid URL")
+                        }
+                        fail("Expected streamLinks(mode: 3) to throw")
+                    } catch let err as DotSwiftError where err.typeName == "System.UriFormatException" {
+                        // expected
+                    }
+
+                    _ = try UrlApi.getChoice()
+                    try await UrlApi.visit { _ in }
+                } catch {
+                    fail("Unexpected error: \(error)")
+                }
+                sem.signal()
+            }
+            sem.wait()
+            print("URL_TESTS_PASSED")
+            """;
+
+        GeneratorTestHarness.AssertSwiftRuntimeExecution(
+            "CUrlMod",
+            manifest,
+            swiftFiles,
+            cShim,
+            mainSwift);
+    }
 }

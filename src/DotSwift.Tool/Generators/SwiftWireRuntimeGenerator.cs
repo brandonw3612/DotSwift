@@ -256,12 +256,24 @@ public static class SwiftWireRuntimeGenerator
                 return value
             }
 
-            internal mutating func readURL() -> URL {
+            private static let _urlFallbackAllowedCharacters = CharacterSet(
+                charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~:/?#@!$&'()*+,;=%"
+            )
+
+            internal mutating func readURL() throws -> URL {
                 let str = readString()
-                guard let url = URL(string: str) else {
-                    preconditionFailure("Invalid URL wire value: '\(str)'")
+                if let url = URL(string: str) {
+                    return url
                 }
-                return url
+                if !str.isEmpty,
+                   let encoded = str.addingPercentEncoding(withAllowedCharacters: Self._urlFallbackAllowedCharacters),
+                   let url = URL(string: encoded) {
+                    return url
+                }
+                throw DotSwiftError(
+                    typeName: "System.UriFormatException",
+                    message: "Invalid URL wire value: '\(str)'"
+                )
             }
         }
 
@@ -533,12 +545,12 @@ public static class SwiftWireRuntimeGenerator
         internal final class _DotSwiftAsyncBox<T: Sendable>: @unchecked Sendable {
             private let continuation: CheckedContinuation<T, Error>
             private let keepAlive: [AnyObject]
-            private let decode: (UnsafePointer<UInt8>?, Int32) -> T
+            private let decode: (UnsafePointer<UInt8>?, Int32) throws -> T
 
             internal init(
                 continuation: CheckedContinuation<T, Error>,
                 keepAlive: [AnyObject] = [],
-                decode: @escaping (UnsafePointer<UInt8>?, Int32) -> T
+                decode: @escaping (UnsafePointer<UInt8>?, Int32) throws -> T
             ) {
                 self.continuation = continuation
                 self.keepAlive = keepAlive
@@ -552,8 +564,12 @@ public static class SwiftWireRuntimeGenerator
                     let error = DotSwiftError._dotSwiftDecode(data: data, length: length)
                     continuation.resume(throwing: error)
                 } else {
-                    let value = decode(data, length)
-                    continuation.resume(returning: value)
+                    do {
+                        let value = try decode(data, length)
+                        continuation.resume(returning: value)
+                    } catch {
+                        continuation.resume(throwing: error)
+                    }
                 }
             }
         }
@@ -605,12 +621,12 @@ public static class SwiftWireRuntimeGenerator
             private var isTerminated = false
             private let continuation: AsyncThrowingStream<T, Error>.Continuation
             private let keepAlive: [AnyObject]
-            private let decode: (UnsafePointer<UInt8>?, Int32) -> T
+            private let decode: (UnsafePointer<UInt8>?, Int32) throws -> T
 
             internal init(
                 continuation: AsyncThrowingStream<T, Error>.Continuation,
                 keepAlive: [AnyObject] = [],
-                decode: @escaping (UnsafePointer<UInt8>?, Int32) -> T
+                decode: @escaping (UnsafePointer<UInt8>?, Int32) throws -> T
             ) {
                 self.continuation = continuation
                 self.keepAlive = keepAlive
@@ -628,8 +644,18 @@ public static class SwiftWireRuntimeGenerator
                 let terminated = isTerminated
                 lock.unlock()
                 if terminated { return }
-                let value = decode(data, length)
-                continuation.yield(value)
+                do {
+                    let value = try decode(data, length)
+                    continuation.yield(value)
+                } catch {
+                    lock.lock()
+                    let alreadyTerminated = isTerminated
+                    isTerminated = true
+                    lock.unlock()
+                    if !alreadyTerminated {
+                        continuation.finish(throwing: error)
+                    }
+                }
             }
 
             internal func onFinish(status: UInt8, data: UnsafePointer<UInt8>?, length: Int32) {
