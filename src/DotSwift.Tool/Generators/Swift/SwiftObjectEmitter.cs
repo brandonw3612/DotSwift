@@ -363,6 +363,12 @@ internal static class SwiftObjectEmitter
             EmitObjectProperty(sb, manifest, property, catalog, ref tempId);
         }
 
+        foreach (var staticProperty in exportedObject.StaticProperties)
+        {
+            sb.AppendLine();
+            EmitStaticProperty(sb, manifest, staticProperty, catalog, ref tempId);
+        }
+
         foreach (var method in exportedObject.InstanceMethods)
         {
             sb.AppendLine();
@@ -834,6 +840,158 @@ internal static class SwiftObjectEmitter
             }
 
             sb.AppendLine("    }");
+        }
+    }
+
+    /// <summary>
+    /// Emits a Swift static computed property (<c>public static var foo: T { get [throws] }</c>)
+    /// and/or static mutator method (<c>public static func setFoo(_ value: T) [throws]</c>), or an idiomatic
+    /// non-throwing read-write <c>public static var foo: T { get ... set ... }</c> when <c>NoThrow</c> is eligible.
+    /// </summary>
+    /// <param name="sb">The destination Swift source builder.</param>
+    /// <param name="manifest">The export manifest.</param>
+    /// <param name="property">The static property descriptor.</param>
+    /// <param name="catalog">Type catalog used during wire serialization and deserialization.</param>
+    /// <param name="tempId">Counter for unique temporary variable names.</param>
+    public static void EmitStaticProperty(
+        StringBuilder sb,
+        ExportManifest manifest,
+        ExportedStaticPropertyManifest property,
+        SwiftTypeCatalog catalog,
+        ref int tempId)
+    {
+        string swiftType = SwiftFormatting.ToSwiftType(property.Type);
+        string propertyName = SwiftFormatting.EscapeIdentifier(property.Name);
+        string bufferType = $"{manifest.SymbolPrefix}_buffer";
+        bool hasGetter = !string.IsNullOrEmpty(property.GetterEntryPoint);
+        bool hasSetter = !string.IsNullOrEmpty(property.SetterEntryPoint);
+        bool getterNoThrow = property.NoThrow;
+        bool setterNoThrow = property.NoThrow && property.Type.Kind != "Object";
+
+        if (hasGetter && hasSetter && getterNoThrow && setterNoThrow)
+        {
+            SwiftFormatting.EmitDocComment(sb, property.Doc, "    ");
+            sb.AppendLine($"    public static var {propertyName}: {swiftType} {{");
+            sb.AppendLine("        get {");
+            sb.AppendLine($"            var __err = {bufferType}(data: nil, length: 0)");
+            SwiftMethodEmitter.EmitSyncReturnHandling(sb, manifest, property.Type, $"{property.GetterEntryPoint}(&__err)", "            ", noThrow: true, catalog, ref tempId);
+            sb.AppendLine("        }");
+            sb.AppendLine("        set {");
+            EmitStaticPropertySetterBody(sb, manifest, property, "newValue", "            ", noThrow: true, catalog, ref tempId);
+            sb.AppendLine("        }");
+            sb.AppendLine("    }");
+            return;
+        }
+
+        if (hasGetter)
+        {
+            SwiftFormatting.EmitDocComment(sb, property.Doc, "    ");
+            string getHeader = getterNoThrow ? "get {" : "get throws {";
+            sb.AppendLine($"    public static var {propertyName}: {swiftType} {{");
+            sb.AppendLine($"        {getHeader}");
+            sb.AppendLine($"            var __err = {bufferType}(data: nil, length: 0)");
+            SwiftMethodEmitter.EmitSyncReturnHandling(sb, manifest, property.Type, $"{property.GetterEntryPoint}(&__err)", "            ", noThrow: getterNoThrow, catalog, ref tempId);
+            sb.AppendLine("        }");
+            sb.AppendLine("    }");
+        }
+
+        if (hasSetter)
+        {
+            if (hasGetter)
+            {
+                sb.AppendLine();
+            }
+            else
+            {
+                SwiftFormatting.EmitDocComment(sb, property.Doc, "    ");
+            }
+
+            string escapingPrefix = property.Type.Kind == "Delegate" ? "@escaping " : string.Empty;
+            string throwsClause = setterNoThrow ? string.Empty : " throws";
+            sb.AppendLine($"    public static func set{SwiftFormatting.ToUpperCamelCase(property.Name)}(_ value: {escapingPrefix}{swiftType}){throwsClause} {{");
+            EmitStaticPropertySetterBody(sb, manifest, property, "value", "        ", noThrow: setterNoThrow, catalog, ref tempId);
+            sb.AppendLine("    }");
+        }
+    }
+
+    private static void EmitStaticPropertySetterBody(
+        StringBuilder sb,
+        ExportManifest manifest,
+        ExportedStaticPropertyManifest property,
+        string valueExpr,
+        string indent,
+        bool noThrow,
+        SwiftTypeCatalog catalog,
+        ref int tempId)
+    {
+        string bufferType = $"{manifest.SymbolPrefix}_buffer";
+        string tryPrefix = noThrow ? string.Empty : "try ";
+        sb.AppendLine($"{indent}var __err = {bufferType}(data: nil, length: 0)");
+
+        if (property.Type.UsesBinaryWire)
+        {
+            bool canThrowOnWrite = catalog.TypeWriteCanThrow(property.Type);
+            sb.AppendLine($"{indent}var __w = DotSwiftWireWriter()");
+            if (canThrowOnWrite)
+            {
+                sb.AppendLine($"{indent}defer {{ __w._releaseBorrowedHandles() }}");
+            }
+
+            if (noThrow && canThrowOnWrite)
+            {
+                sb.AppendLine($"{indent}do {{");
+                SwiftWireCodecEmitter.EmitWriteValue(sb, property.Type, valueExpr, "__w", indent + "    ", catalog, ref tempId);
+                sb.AppendLine($"{indent}}} catch {{");
+                sb.AppendLine($"{indent}    fatalError(\"Unexpected error encoding value in NoThrow property setter: \\(error)\")");
+                sb.AppendLine($"{indent}}}");
+            }
+            else
+            {
+                SwiftWireCodecEmitter.EmitWriteValue(sb, property.Type, valueExpr, "__w", indent, catalog, ref tempId);
+            }
+
+            sb.AppendLine($"{indent}{tryPrefix}__w.bytes.withUnsafeBufferPointer {{ __buf in");
+            sb.AppendLine($"{indent}    {property.SetterEntryPoint}(__buf.baseAddress, Int32(__buf.count), &__err)");
+            SwiftMethodEmitter.EmitSyncErrorCheck(sb, manifest, indent + "    ", noThrow: noThrow);
+            sb.AppendLine($"{indent}}}");
+        }
+        else if (property.Type.Kind == "String")
+        {
+            sb.AppendLine($"{indent}{tryPrefix}_dotSwiftWithUtf8Bytes({valueExpr}) {{ __s_val_data, __s_val_len in");
+            sb.AppendLine($"{indent}    {property.SetterEntryPoint}(__s_val_data, __s_val_len, &__err)");
+            SwiftMethodEmitter.EmitSyncErrorCheck(sb, manifest, indent + "    ", noThrow: noThrow);
+            sb.AppendLine($"{indent}}}");
+        }
+        else if (property.Type.Kind == "Delegate")
+        {
+            SwiftCallbackEmitter.EmitBoxDelegateStatements(sb, manifest, property.Type, valueExpr, "__cb_val", indent, catalog, ref tempId);
+            sb.AppendLine($"{indent}{property.SetterEntryPoint}(__cb_val, &__err)");
+            SwiftMethodEmitter.EmitSyncErrorCheck(sb, manifest, indent, noThrow: noThrow);
+        }
+        else if (property.Type.Kind == "CallbackInterface")
+        {
+            string helperName = SwiftFormatting.SanitizeHelperName(property.Type.Name!);
+            sb.AppendLine($"{indent}let __cb_val = _dotSwiftBox_{helperName}({valueExpr})");
+            sb.AppendLine($"{indent}{property.SetterEntryPoint}(__cb_val, &__err)");
+            SwiftMethodEmitter.EmitSyncErrorCheck(sb, manifest, indent, noThrow: noThrow);
+        }
+        else if (property.Type.Kind == "Object")
+        {
+            sb.AppendLine($"{indent}let __valLease = {SwiftFormatting.FormatBorrowHandleLeaseExpression(property.Type, valueExpr)}");
+            sb.AppendLine($"{indent}defer {{ __valLease.release() }}");
+            sb.AppendLine($"{indent}{property.SetterEntryPoint}(__valLease.pointer, &__err)");
+            SwiftMethodEmitter.EmitSyncErrorCheck(sb, manifest, indent, noThrow: noThrow);
+        }
+        else
+        {
+            string valueArg = property.Type.Kind switch
+            {
+                "Bool" => $"{valueExpr} ? 1 : 0",
+                "Enum" => $"{valueExpr}.rawValue",
+                _ => valueExpr
+            };
+            sb.AppendLine($"{indent}{property.SetterEntryPoint}({valueArg}, &__err)");
+            SwiftMethodEmitter.EmitSyncErrorCheck(sb, manifest, indent, noThrow: noThrow);
         }
     }
 }

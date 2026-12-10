@@ -88,6 +88,10 @@ public sealed class ExportManifest
     [JsonPropertyName("methods")]
     public List<ExportedMethodManifest> Methods { get; set; } = [];
 
+    /// <summary>Gets or sets all top-level exported static property descriptors.</summary>
+    [JsonPropertyName("properties")]
+    public List<ExportedStaticPropertyManifest> Properties { get; set; } = [];
+
     /// <summary>Gets or sets all top-level exported static event descriptors.</summary>
     [JsonPropertyName("events")]
     public List<ExportedEventManifest> Events { get; set; } = [];
@@ -132,10 +136,15 @@ public sealed class ExportManifest
             if (MatchesRecursive(method.ReturnType, predicate)) return true;
             if (method.Parameters.Any(p => MatchesRecursive(p.Type, predicate))) return true;
         }
+        foreach (var property in Properties)
+        {
+            if (MatchesRecursive(property.Type, predicate)) return true;
+        }
         foreach (var obj in Objects)
         {
             if (obj.Constructors.Any(c => c.Parameters.Any(p => MatchesRecursive(p.Type, predicate)))) return true;
             if (obj.Properties.Any(p => MatchesRecursive(p.Type, predicate))) return true;
+            if (obj.StaticProperties.Any(p => MatchesRecursive(p.Type, predicate))) return true;
             if (obj.InstanceMethods.Any(m => MatchesRecursive(m.ReturnType, predicate) || m.Parameters.Any(p => MatchesRecursive(p.Type, predicate)))) return true;
             if (obj.StaticMethods.Any(m => MatchesRecursive(m.ReturnType, predicate) || m.Parameters.Any(p => MatchesRecursive(p.Type, predicate)))) return true;
         }

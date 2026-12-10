@@ -53,6 +53,9 @@ internal sealed record ExportedObject
     /// <summary>Gets the exported public instance properties.</summary>
     public EquatableArray<ExportedObjectProperty> Properties { get; }
 
+    /// <summary>Gets the exported public static properties.</summary>
+    public EquatableArray<ExportedStaticProperty> StaticProperties { get; }
+
     /// <summary>Gets the exported public instance methods.</summary>
     public EquatableArray<ExportedMethod> InstanceMethods { get; }
 
@@ -83,6 +86,7 @@ internal sealed record ExportedObject
     /// <param name="runtimeSubtypes">The ordered runtime subtype descriptors.</param>
     /// <param name="constructors">The exported public constructors.</param>
     /// <param name="properties">The exported public instance properties.</param>
+    /// <param name="staticProperties">The exported public static properties.</param>
     /// <param name="instanceMethods">The exported public instance methods.</param>
     /// <param name="staticMethods">The exported public static methods.</param>
     /// <param name="instanceEvents">The exported public instance events.</param>
@@ -104,6 +108,7 @@ internal sealed record ExportedObject
         EquatableArray<ExportedObjectSubtype> runtimeSubtypes,
         EquatableArray<ExportedObjectConstructor> constructors,
         EquatableArray<ExportedObjectProperty> properties,
+        EquatableArray<ExportedStaticProperty> staticProperties,
         EquatableArray<ExportedMethod> instanceMethods,
         EquatableArray<ExportedMethod> staticMethods,
         EquatableArray<ExportedEvent> instanceEvents = default,
@@ -125,6 +130,7 @@ internal sealed record ExportedObject
         RuntimeSubtypes = runtimeSubtypes;
         Constructors = constructors;
         Properties = properties;
+        StaticProperties = staticProperties;
         InstanceMethods = instanceMethods;
         StaticMethods = staticMethods;
         InstanceEvents = instanceEvents;

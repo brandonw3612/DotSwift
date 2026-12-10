@@ -62,6 +62,9 @@ internal sealed record ExportedModule
     /// <summary>Gets all top-level exported static methods.</summary>
     public EquatableArray<ExportedMethod> Methods { get; }
 
+    /// <summary>Gets all top-level exported static properties.</summary>
+    public EquatableArray<ExportedStaticProperty> Properties { get; }
+
     /// <summary>Gets all top-level exported static events.</summary>
     public EquatableArray<ExportedEvent> Events { get; }
 
@@ -104,6 +107,7 @@ internal sealed record ExportedModule
     /// <param name="objects">All exported stateful objects and protocols.</param>
     /// <param name="callbackInterfaces">All exported <c>[SwiftProtocol]</c> reverse interfaces.</param>
     /// <param name="methods">All top-level exported static methods.</param>
+    /// <param name="properties">All top-level exported static properties.</param>
     /// <param name="events">All top-level exported static events.</param>
     public ExportedModule(
         string assemblyName,
@@ -114,6 +118,7 @@ internal sealed record ExportedModule
         EquatableArray<ExportedObject> objects,
         EquatableArray<ExportedCallbackInterface> callbackInterfaces,
         EquatableArray<ExportedMethod> methods,
+        EquatableArray<ExportedStaticProperty> properties = default,
         EquatableArray<ExportedEvent> events = default)
     {
         AssemblyName = assemblyName;
@@ -124,6 +129,7 @@ internal sealed record ExportedModule
         Objects = objects;
         CallbackInterfaces = callbackInterfaces;
         Methods = methods;
+        Properties = properties;
         Events = events;
     }
 
@@ -138,6 +144,11 @@ internal sealed record ExportedModule
             }
         }
 
+        foreach (var prop in Properties)
+        {
+            if (MatchesRecursive(prop.Type, predicate)) return true;
+        }
+
         foreach (var obj in Objects)
         {
             foreach (var ctor in obj.Constructors)
@@ -148,6 +159,10 @@ internal sealed record ExportedModule
                 }
             }
             foreach (var prop in obj.Properties)
+            {
+                if (MatchesRecursive(prop.Type, predicate)) return true;
+            }
+            foreach (var prop in obj.StaticProperties)
             {
                 if (MatchesRecursive(prop.Type, predicate)) return true;
             }

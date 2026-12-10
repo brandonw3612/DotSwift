@@ -50,6 +50,9 @@ internal static class ManifestEmitter
         sb.AppendLine("  \"methods\": [");
         EmitMethods(sb, module.Methods, "    ");
         sb.AppendLine("  ],");
+        sb.AppendLine("  \"properties\": [");
+        EmitStaticProperties(sb, module.Properties, "    ");
+        sb.AppendLine("  ],");
         sb.AppendLine("  \"events\": [");
         EmitEvents(sb, module.Events, "    ");
         sb.AppendLine("  ]");
@@ -280,6 +283,10 @@ internal static class ManifestEmitter
             }
             sb.AppendLine("      ],");
 
+            sb.AppendLine("      \"staticProperties\": [");
+            EmitStaticProperties(sb, exportedObject.StaticProperties, "        ");
+            sb.AppendLine("      ],");
+
             sb.AppendLine("      \"instanceMethods\": [");
             EmitMethods(sb, exportedObject.InstanceMethods, "        ");
             sb.AppendLine("      ],");
@@ -424,6 +431,39 @@ internal static class ManifestEmitter
             sb.AppendLine("]");
             sb.Append($"{indent}}}");
             sb.AppendLine(i + 1 < methods.Length ? "," : string.Empty);
+        }
+    }
+
+    /// <summary>
+    /// Emits a JSON array of exported static property objects at the specified indentation level.
+    /// </summary>
+    /// <param name="sb">The destination JSON builder.</param>
+    /// <param name="properties">The exported static properties to serialize.</param>
+    /// <param name="indent">Leading whitespace indentation for each property entry.</param>
+    private static void EmitStaticProperties(StringBuilder sb, EquatableArray<ExportedStaticProperty> properties, string indent)
+    {
+        for (int i = 0; i < properties.Length; i++)
+        {
+            var property = properties[i];
+            sb.Append($"{indent}{{\"typeName\": {QuoteJson(property.ContainingTypeSwiftName)}, \"name\": {QuoteJson(property.SwiftName)}, \"type\": {FormatTypeRef(property.Type)}");
+            if (!string.IsNullOrEmpty(property.GetterEntryPoint))
+            {
+                sb.Append($", \"getterEntryPoint\": {QuoteJson(property.GetterEntryPoint!)}");
+            }
+            if (!string.IsNullOrEmpty(property.SetterEntryPoint))
+            {
+                sb.Append($", \"setterEntryPoint\": {QuoteJson(property.SetterEntryPoint!)}");
+            }
+            if (property.NoThrow)
+            {
+                sb.Append(", \"noThrow\": true");
+            }
+            if (!string.IsNullOrEmpty(property.DocComment))
+            {
+                sb.Append($", \"doc\": {QuoteJson(property.DocComment!)}");
+            }
+            sb.Append('}');
+            sb.AppendLine(i + 1 < properties.Length ? "," : string.Empty);
         }
     }
 

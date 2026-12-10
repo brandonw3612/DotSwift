@@ -64,6 +64,7 @@ internal static class CSharpBridgeEmitter
         EmitRuntimeHelpers(sb, module);
 
         int exportIndex = 0;
+        int staticPropIndex = 0;
         int eventIndex = 0;
 
         // Top-level static exports
@@ -71,6 +72,11 @@ internal static class CSharpBridgeEmitter
         {
             sb.AppendLine();
             EmitMethodOrAsync(sb, method, exportIndex++, instanceOwnerType: null, codecIdsByFullName, callbackProxyNamesByFullName, ref tempId);
+        }
+
+        foreach (var property in module.Properties)
+        {
+            EmitStaticProperty(sb, property, staticPropIndex++, codecIdsByFullName, callbackProxyNamesByFullName, ref tempId);
         }
 
         foreach (var exportedEvent in module.Events)
@@ -82,7 +88,7 @@ internal static class CSharpBridgeEmitter
         // Stateful object exports (release, dispose, runtime dispatch, ctors, properties, instance & static methods and events)
         for (int objectIndex = 0; objectIndex < module.Objects.Length; objectIndex++)
         {
-            EmitObjectExports(sb, module.Objects[objectIndex], objectIndex, ref exportIndex, ref eventIndex, codecIdsByFullName, callbackProxyNamesByFullName, ref tempId);
+            EmitObjectExports(sb, module.Objects[objectIndex], objectIndex, ref exportIndex, ref staticPropIndex, ref eventIndex, codecIdsByFullName, callbackProxyNamesByFullName, ref tempId);
         }
 
         sb.AppendLine("}");
@@ -253,6 +259,7 @@ internal static class CSharpBridgeEmitter
         ExportedObject exportedObject,
         int objectIndex,
         ref int exportIndex,
+        ref int staticPropIndex,
         ref int eventIndex,
         Dictionary<string, string> codecIdsByFullName,
         Dictionary<string, string> callbackProxyNamesByFullName,
@@ -318,6 +325,11 @@ internal static class CSharpBridgeEmitter
                 sb.AppendLine();
                 EmitObjectPropertySetter(sb, exportedObject, property, objectIndex, propIndex, codecIdsByFullName, callbackProxyNamesByFullName, ref tempId);
             }
+        }
+
+        foreach (var staticProperty in exportedObject.StaticProperties)
+        {
+            EmitStaticProperty(sb, staticProperty, staticPropIndex++, codecIdsByFullName, callbackProxyNamesByFullName, ref tempId);
         }
 
         foreach (var method in exportedObject.InstanceMethods)
@@ -1064,6 +1076,67 @@ internal static class CSharpBridgeEmitter
         sb.AppendLine("        }");
         EmitSyncErrorCatch(sb, returnDefaultExpression: null);
         sb.AppendLine("    }");
+    }
+
+    /// <summary>
+    /// Emits <c>[UnmanagedCallersOnly]</c> getter and/or setter entry points for an exported static property.
+    /// </summary>
+    /// <param name="sb">The destination C# source builder.</param>
+    /// <param name="property">The static property descriptor.</param>
+    /// <param name="propertyIndex">Unique numeric suffix for generated method names.</param>
+    /// <param name="codecIdsByFullName">Map from DTO/union full names to codec identifiers.</param>
+    /// <param name="callbackProxyNamesByFullName">Map from reverse callback interface full names to generated proxy class names.</param>
+    /// <param name="tempId">Counter for unique temporary variable names.</param>
+    private static void EmitStaticProperty(
+        StringBuilder sb,
+        ExportedStaticProperty property,
+        int propertyIndex,
+        Dictionary<string, string> codecIdsByFullName,
+        Dictionary<string, string> callbackProxyNamesByFullName,
+        ref int tempId)
+    {
+        if (!string.IsNullOrEmpty(property.GetterEntryPoint))
+        {
+            sb.AppendLine();
+            string returnType = CSharpTypeFormatter.ToAbiReturnType(property.Type);
+            sb.AppendLine($"    [UnmanagedCallersOnly(EntryPoint = \"{property.GetterEntryPoint}\")]");
+            sb.AppendLine($"    public static unsafe {returnType} __StaticGet_{propertyIndex}(global::DotSwift.Wire.DotSwiftBuffer* __error)");
+            sb.AppendLine("    {");
+            sb.AppendLine("        try");
+            sb.AppendLine("        {");
+            EmitReturnExpression(sb, property.Type, $"{property.ContainingTypeFullName}.{property.CSharpName}", "            ", codecIdsByFullName, ref tempId);
+            sb.AppendLine("        }");
+            EmitSyncErrorCatch(sb, returnDefaultExpression: "default");
+            sb.AppendLine("    }");
+        }
+
+        if (!string.IsNullOrEmpty(property.SetterEntryPoint))
+        {
+            sb.AppendLine();
+            sb.AppendLine($"    [UnmanagedCallersOnly(EntryPoint = \"{property.SetterEntryPoint}\")]");
+            string valueParams = property.Type.UsesBinaryWire || property.Type.Kind == SwiftTypeKind.String
+                ? "byte* __value_data, int __value_len"
+                : $"{CSharpTypeFormatter.ToAbiScalarType(property.Type)} @value";
+            sb.AppendLine($"    public static unsafe void __StaticSet_{propertyIndex}({valueParams}, global::DotSwift.Wire.DotSwiftBuffer* __error)");
+            sb.AppendLine("    {");
+            sb.AppendLine("        try");
+            sb.AppendLine("        {");
+
+            var singleParameter = ImmutableArray.Create(new ExportedParameter("value", property.Type));
+            var decoded = EmitDecodeParameters(
+                sb,
+                singleParameter,
+                indent: "            ",
+                supportsCancellationHandle: false,
+                forwardInModifiers: true,
+                codecIdsByFullName,
+                callbackProxyNamesByFullName,
+                ref tempId);
+            sb.AppendLine($"            {property.ContainingTypeFullName}.{property.CSharpName} = {decoded[0]};");
+            sb.AppendLine("        }");
+            EmitSyncErrorCatch(sb, returnDefaultExpression: null);
+            sb.AppendLine("    }");
+        }
     }
 
     /// <summary>

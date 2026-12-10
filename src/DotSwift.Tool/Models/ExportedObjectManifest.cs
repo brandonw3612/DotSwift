@@ -67,6 +67,10 @@ public sealed class ExportedObjectManifest
     [JsonPropertyName("properties")]
     public List<ExportedObjectPropertyManifest> Properties { get; set; } = [];
 
+    /// <summary>Gets or sets the exported static properties.</summary>
+    [JsonPropertyName("staticProperties")]
+    public List<ExportedStaticPropertyManifest> StaticProperties { get; set; } = [];
+
     /// <summary>Gets or sets the exported instance methods.</summary>
     [JsonPropertyName("instanceMethods")]
     public List<ExportedMethodManifest> InstanceMethods { get; set; } = [];

@@ -103,10 +103,14 @@ public static class SwiftCodeGenerator
         var methodsByType = manifest.Methods
             .GroupBy(method => method.TypeName, StringComparer.Ordinal)
             .ToDictionary(group => group.Key, group => group.ToList(), StringComparer.Ordinal);
+        var propertiesByType = manifest.Properties
+            .GroupBy(property => property.TypeName, StringComparer.Ordinal)
+            .ToDictionary(group => group.Key, group => group.ToList(), StringComparer.Ordinal);
         var eventsByType = manifest.Events
             .GroupBy(evt => evt.TypeName, StringComparer.Ordinal)
             .ToDictionary(group => group.Key, group => group.ToList(), StringComparer.Ordinal);
         var exportTypeNames = methodsByType.Keys
+            .Union(propertiesByType.Keys, StringComparer.Ordinal)
             .Union(eventsByType.Keys, StringComparer.Ordinal)
             .OrderBy(name => name, StringComparer.Ordinal);
 
@@ -117,6 +121,16 @@ public static class SwiftCodeGenerator
             sb.AppendLine($"public enum {SwiftFormatting.EscapeIdentifier(typeName)} {{");
 
             bool isFirst = true;
+            if (propertiesByType.TryGetValue(typeName, out var typeProperties))
+            {
+                foreach (var property in typeProperties)
+                {
+                    if (!isFirst) sb.AppendLine();
+                    isFirst = false;
+                    SwiftObjectEmitter.EmitStaticProperty(sb, manifest, property, catalog, ref tempId);
+                }
+            }
+
             if (methodsByType.TryGetValue(typeName, out var typeMethods))
             {
                 foreach (var method in typeMethods)

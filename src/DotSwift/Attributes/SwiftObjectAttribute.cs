@@ -6,7 +6,7 @@ namespace DotSwift.Attributes;
 /// Interfaces are exported as Swift <c>protocol</c>s (stripping a leading <c>I</c> prefix by default);
 /// abstract classes and base classes preserve Swift inheritance;
 /// concrete leaf classes are emitted as <c>final class</c>.
-/// Public constructors, properties, instance methods, static methods, and events are exported automatically.
+/// Public constructors, instance/static properties, instance/static methods, and instance/static events are exported automatically.
 /// </summary>
 /// <param name="targetType">
 /// The .NET reference type (class, abstract class, or interface) to export as a stateful Swift object.

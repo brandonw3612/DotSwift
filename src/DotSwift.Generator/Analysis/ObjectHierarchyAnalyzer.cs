@@ -166,6 +166,7 @@ internal static class ObjectHierarchyAnalyzer
     /// <param name="symbolPrefix">The module-level C ABI symbol prefix.</param>
     /// <param name="registry">The type registry used to resolve member signatures.</param>
     /// <param name="usedEntryPoints">Set of allocated C ABI entry points.</param>
+    /// <param name="processedPropertySymbols">Set of already processed property symbols to avoid duplicate exports.</param>
     /// <param name="diagnostics">The diagnostic collector for reporting extraction errors.</param>
     /// <returns>The extracted <see cref="ExportedObject"/> descriptor.</returns>
     public static ExportedObject ExtractExportedObject(
@@ -175,6 +176,7 @@ internal static class ObjectHierarchyAnalyzer
         string symbolPrefix,
         TypeRegistry registry,
         HashSet<string> usedEntryPoints,
+        HashSet<ISymbol> processedPropertySymbols,
         DiagnosticCollector diagnostics
     )
     {
@@ -214,6 +216,9 @@ internal static class ObjectHierarchyAnalyzer
             spec, scanTypes, inherited, includedNames, excludedNames,
             symbolPrefix, objectSnakeName, registry, usedEntryPoints
         );
+        var staticProperties = ExtractStaticProperties(
+            spec, includedNames, excludedNames, symbolPrefix, registry, usedEntryPoints, processedPropertySymbols
+        );
         var instanceMethods = ExtractInstanceMethods(
             spec, scanTypes, inherited, isDisposable, includedNames, excludedNames,
             symbolPrefix, registry, usedEntryPoints, diagnostics
@@ -245,6 +250,7 @@ internal static class ObjectHierarchyAnalyzer
             spec.RuntimeSubtypes.ToImmutableArray(),
             constructors,
             properties,
+            staticProperties,
             instanceMethods,
             staticMethods,
             instanceEvents,
@@ -674,6 +680,61 @@ internal static class ObjectHierarchyAnalyzer
         }
 
         return properties.ToImmutable();
+    }
+
+    /// <summary>
+    /// Extracts concrete public static properties declared directly on a class or abstract class.
+    /// Returns an empty array for interfaces because Swift protocols cannot invoke static properties
+    /// on protocol existentials.
+    /// </summary>
+    /// <param name="spec">The target object specification.</param>
+    /// <param name="includedNames">Optional allow-list of member names.</param>
+    /// <param name="excludedNames">Optional deny-list of member names.</param>
+    /// <param name="symbolPrefix">The module-level C ABI symbol prefix.</param>
+    /// <param name="registry">The type registry for property type resolution.</param>
+    /// <param name="usedEntryPoints">Set of allocated C ABI entry points.</param>
+    /// <param name="processedPropertySymbols">Set of already processed property symbols to avoid duplicate exports.</param>
+    /// <returns>The deterministically sorted array of exported static properties.</returns>
+    private static ImmutableArray<ExportedStaticProperty> ExtractStaticProperties(
+        ObjectSpec spec,
+        HashSet<string>? includedNames,
+        HashSet<string>? excludedNames,
+        string symbolPrefix,
+        TypeRegistry registry,
+        HashSet<string> usedEntryPoints,
+        HashSet<ISymbol> processedPropertySymbols
+    )
+    {
+        if (spec.IsInterface)
+        {
+            return ImmutableArray<ExportedStaticProperty>.Empty;
+        }
+
+        var staticProperties = new List<ExportedStaticProperty>();
+        foreach (var property in spec.TargetType.GetMembers().OfType<IPropertySymbol>())
+        {
+            if (!property.IsStatic || property.IsAbstract || property.IsIndexer) continue;
+            if (property.DeclaredAccessibility != Accessibility.Public) continue;
+            if (!PropertyExtractor.HasPublicGetter(property) && !PropertyExtractor.HasPublicSetter(property)) continue;
+            if (SymbolMetadata.HasIgnoreAttribute(property)) continue;
+            if (includedNames is not null && !includedNames.Contains(property.Name)) continue;
+            if (excludedNames is not null && excludedNames.Contains(property.Name)) continue;
+
+            processedPropertySymbols.Add(property);
+            var propertyAttribute = SymbolMetadata.GetSwiftExportAttribute(property);
+            PropertyExtractor.ExtractObjectStaticProperty(
+                property,
+                propertyAttribute,
+                spec.SwiftName,
+                symbolPrefix,
+                registry,
+                staticProperties,
+                usedEntryPoints);
+        }
+
+        staticProperties.Sort((a, b) =>
+            string.CompareOrdinal(PropertyExtractor.GetSortKey(a), PropertyExtractor.GetSortKey(b)));
+        return staticProperties.ToImmutableArray();
     }
 
     /// <summary>

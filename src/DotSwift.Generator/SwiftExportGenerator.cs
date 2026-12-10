@@ -47,6 +47,7 @@ public sealed class SwiftExportGenerator : IIncrementalGenerator
                 WellKnownTypes.SwiftExportAttribute,
                 predicate: static (node, _) => node is MethodDeclarationSyntax
                     or ClassDeclarationSyntax
+                    or PropertyDeclarationSyntax
                     or EventDeclarationSyntax
                     or VariableDeclaratorSyntax { Parent: VariableDeclarationSyntax { Parent: EventFieldDeclarationSyntax } },
                 transform: static (ctx, _) => GetTargetTypeMetadataName(ctx.TargetSymbol))
@@ -170,11 +171,13 @@ public sealed class SwiftExportGenerator : IIncrementalGenerator
         var diagnostics = new DiagnosticCollector();
         var registry = new TypeRegistry(diagnostics);
         var methods = new List<ExportedMethod>();
+        var properties = new List<ExportedStaticProperty>();
         var events = new List<ExportedEvent>();
         var objects = new List<ExportedObject>();
         var callbackInterfaces = new List<ExportedCallbackInterface>();
         var usedEntryPoints = new HashSet<string>(StringComparer.Ordinal);
         var processedMethodSymbols = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+        var processedPropertySymbols = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
         var processedEventSymbols = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
         Dictionary<string, INamedTypeSymbol>? assemblyTypeFallback = null;
 
@@ -207,6 +210,7 @@ public sealed class SwiftExportGenerator : IIncrementalGenerator
                 symbolPrefix,
                 registry,
                 usedEntryPoints,
+                processedPropertySymbols,
                 diagnostics);
             extractedObjectsByFullName[spec.CSharpFullName] = exportedObject;
             objects.Add(exportedObject);
@@ -240,13 +244,13 @@ public sealed class SwiftExportGenerator : IIncrementalGenerator
 
         // Phase 3: Extract [assembly: SwiftStatic(...)] and class-level [SwiftStatic(...)]
         ExtractSwiftStaticExports(
-            compilation, staticHolders, symbolPrefix, registry, methods, events, usedEntryPoints, processedMethodSymbols, processedEventSymbols, diagnostics);
+            compilation, staticHolders, symbolPrefix, registry, methods, properties, events, usedEntryPoints, processedMethodSymbols, processedPropertySymbols, processedEventSymbols, diagnostics);
 
-        // Phase 4: Extract direct [SwiftExport] classes, methods, and events
+        // Phase 4: Extract direct [SwiftExport] classes, methods, properties, and events
         ExtractDirectSwiftExports(
-            exportTargetTypes, symbolPrefix, registry, methods, events, usedEntryPoints, processedMethodSymbols, processedEventSymbols, diagnostics);
+            exportTargetTypes, symbolPrefix, registry, methods, properties, events, usedEntryPoints, processedMethodSymbols, processedPropertySymbols, processedEventSymbols, diagnostics);
 
-        if (methods.Count == 0 && events.Count == 0 && objects.Count == 0 && callbackInterfaces.Count == 0)
+        if (methods.Count == 0 && properties.Count == 0 && events.Count == 0 && objects.Count == 0 && callbackInterfaces.Count == 0)
         {
             return new GenerationResult(module: null, diagnostics.ToEquatableArray());
         }
@@ -255,11 +259,12 @@ public sealed class SwiftExportGenerator : IIncrementalGenerator
 
         methods = SwiftNaming.NormalizeAsyncMethodNames(methods);
         methods.Sort((a, b) => string.CompareOrdinal(a.EntryPoint, b.EntryPoint));
+        properties.Sort((a, b) => string.CompareOrdinal(PropertyExtractor.GetSortKey(a), PropertyExtractor.GetSortKey(b)));
         events.Sort((a, b) => string.CompareOrdinal(a.EntryPoint, b.EntryPoint));
         objects.Sort((a, b) => string.CompareOrdinal(a.SwiftName, b.SwiftName));
         callbackInterfaces.Sort((a, b) => string.CompareOrdinal(a.SwiftName, b.SwiftName));
 
-        var (enums, dtos, unions) = DataFlowAnalyzer.ComputeDirectionalTypes(registry, methods, events, objects, callbackInterfaces);
+        var (enums, dtos, unions) = DataFlowAnalyzer.ComputeDirectionalTypes(registry, methods, properties, events, objects, callbackInterfaces);
 
         var module = new ExportedModule(
             assemblyName,
@@ -270,6 +275,7 @@ public sealed class SwiftExportGenerator : IIncrementalGenerator
             objects.ToEquatableArray(),
             callbackInterfaces.ToEquatableArray(),
             methods.ToEquatableArray(),
+            properties.ToEquatableArray(),
             events.ToEquatableArray());
 
         return new GenerationResult(module, diagnostics.ToEquatableArray());
@@ -590,16 +596,18 @@ public sealed class SwiftExportGenerator : IIncrementalGenerator
     }
 
     /// <summary>
-    /// Extracts static methods and static events exported via assembly-level and class-level <c>[SwiftStatic]</c> attributes.
+    /// Extracts static methods, static properties, and static events exported via assembly-level and class-level <c>[SwiftStatic]</c> attributes.
     /// </summary>
     /// <param name="compilation">The compilation whose assembly attributes are scanned.</param>
     /// <param name="staticHolders">Classes decorated with <c>[SwiftStatic]</c>.</param>
     /// <param name="symbolPrefix">The module-level C ABI symbol prefix.</param>
     /// <param name="registry">The type registry used to resolve signatures.</param>
     /// <param name="methods">The output collection receiving extracted methods.</param>
+    /// <param name="properties">The output collection receiving extracted static properties.</param>
     /// <param name="events">The output collection receiving extracted static events.</param>
     /// <param name="usedEntryPoints">Set of allocated C ABI entry point names to prevent collisions.</param>
     /// <param name="processedMethodSymbols">Set of already extracted method symbols to prevent duplicate exports.</param>
+    /// <param name="processedPropertySymbols">Set of already extracted property symbols to prevent duplicate exports.</param>
     /// <param name="processedEventSymbols">Set of already extracted event symbols to prevent duplicate exports.</param>
     /// <param name="diagnostics">The diagnostic collector for reporting extraction errors.</param>
     private static void ExtractSwiftStaticExports(
@@ -608,9 +616,11 @@ public sealed class SwiftExportGenerator : IIncrementalGenerator
         string symbolPrefix,
         TypeRegistry registry,
         List<ExportedMethod> methods,
+        List<ExportedStaticProperty> properties,
         List<ExportedEvent> events,
         HashSet<string> usedEntryPoints,
         HashSet<ISymbol> processedMethodSymbols,
+        HashSet<ISymbol> processedPropertySymbols,
         HashSet<ISymbol> processedEventSymbols,
         DiagnosticCollector diagnostics)
     {
@@ -620,6 +630,8 @@ public sealed class SwiftExportGenerator : IIncrementalGenerator
             {
                 MethodExtractor.ExtractSwiftStaticAttribute(
                     attribute, symbolPrefix, registry, methods, usedEntryPoints, processedMethodSymbols, diagnostics);
+                PropertyExtractor.ExtractSwiftStaticAttribute(
+                    attribute, symbolPrefix, registry, properties, usedEntryPoints, processedPropertySymbols, diagnostics);
                 EventExtractor.ExtractSwiftStaticAttribute(
                     attribute, symbolPrefix, registry, events, usedEntryPoints, processedEventSymbols, diagnostics);
             }
@@ -633,6 +645,8 @@ public sealed class SwiftExportGenerator : IIncrementalGenerator
                 {
                     MethodExtractor.ExtractSwiftStaticAttribute(
                         attribute, symbolPrefix, registry, methods, usedEntryPoints, processedMethodSymbols, diagnostics);
+                    PropertyExtractor.ExtractSwiftStaticAttribute(
+                        attribute, symbolPrefix, registry, properties, usedEntryPoints, processedPropertySymbols, diagnostics);
                     EventExtractor.ExtractSwiftStaticAttribute(
                         attribute, symbolPrefix, registry, events, usedEntryPoints, processedEventSymbols, diagnostics);
                 }
@@ -641,15 +655,17 @@ public sealed class SwiftExportGenerator : IIncrementalGenerator
     }
 
     /// <summary>
-    /// Extracts static classes, static methods, and static events directly decorated with <c>[SwiftExport]</c>.
+    /// Extracts static classes, static methods, static properties, and static events directly decorated with <c>[SwiftExport]</c>.
     /// </summary>
     /// <param name="exportTargetTypes">Type symbols decorated with or containing <c>[SwiftExport]</c> members.</param>
     /// <param name="symbolPrefix">The module-level C ABI symbol prefix.</param>
     /// <param name="registry">The type registry used to resolve signatures.</param>
     /// <param name="methods">The output collection receiving extracted methods.</param>
+    /// <param name="properties">The output collection receiving extracted static properties.</param>
     /// <param name="events">The output collection receiving extracted static events.</param>
     /// <param name="usedEntryPoints">Set of allocated C ABI entry point names to prevent collisions.</param>
     /// <param name="processedMethodSymbols">Set of already extracted method symbols to prevent duplicate exports.</param>
+    /// <param name="processedPropertySymbols">Set of already extracted property symbols to prevent duplicate exports.</param>
     /// <param name="processedEventSymbols">Set of already extracted event symbols to prevent duplicate exports.</param>
     /// <param name="diagnostics">The diagnostic collector for reporting extraction errors.</param>
     private static void ExtractDirectSwiftExports(
@@ -657,9 +673,11 @@ public sealed class SwiftExportGenerator : IIncrementalGenerator
         string symbolPrefix,
         TypeRegistry registry,
         List<ExportedMethod> methods,
+        List<ExportedStaticProperty> properties,
         List<ExportedEvent> events,
         HashSet<string> usedEntryPoints,
         HashSet<ISymbol> processedMethodSymbols,
+        HashSet<ISymbol> processedPropertySymbols,
         HashSet<ISymbol> processedEventSymbols,
         DiagnosticCollector diagnostics)
     {
@@ -693,6 +711,25 @@ public sealed class SwiftExportGenerator : IIncrementalGenerator
                             symbolPrefix,
                             registry,
                             methods,
+                            usedEntryPoints,
+                            diagnostics);
+                    }
+
+                    foreach (var property in typeSymbol.GetMembers().OfType<IPropertySymbol>())
+                    {
+                        if (property.DeclaredAccessibility != Accessibility.Public || !property.IsStatic || property.IsIndexer) continue;
+                        if (!PropertyExtractor.HasPublicGetter(property) && !PropertyExtractor.HasPublicSetter(property)) continue;
+                        if (SymbolMetadata.HasIgnoreAttribute(property)) continue;
+                        if (!processedPropertySymbols.Add(property)) continue;
+
+                        var propertyAttribute = SymbolMetadata.GetSwiftExportAttribute(property);
+                        PropertyExtractor.ExtractStaticProperty(
+                            property,
+                            propertyAttribute,
+                            typeSwiftName,
+                            symbolPrefix,
+                            registry,
+                            properties,
                             usedEntryPoints,
                             diagnostics);
                     }
@@ -731,6 +768,23 @@ public sealed class SwiftExportGenerator : IIncrementalGenerator
                     symbolPrefix,
                     registry,
                     methods,
+                    usedEntryPoints,
+                    diagnostics);
+            }
+
+            foreach (var property in typeSymbol.GetMembers().OfType<IPropertySymbol>())
+            {
+                var propertyAttribute = SymbolMetadata.GetSwiftExportAttribute(property);
+                if (propertyAttribute is null) continue;
+                if (!processedPropertySymbols.Add(property)) continue;
+
+                PropertyExtractor.ExtractStaticProperty(
+                    property,
+                    propertyAttribute,
+                    typeSwiftNameOverride: null,
+                    symbolPrefix,
+                    registry,
+                    properties,
                     usedEntryPoints,
                     diagnostics);
             }

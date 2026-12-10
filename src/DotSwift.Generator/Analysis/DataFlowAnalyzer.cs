@@ -17,6 +17,7 @@ internal static class DataFlowAnalyzer
     /// </summary>
     /// <param name="registry">The populated <see cref="TypeRegistry"/> containing all discovered types.</param>
     /// <param name="methods">All valid top-level exported static methods.</param>
+    /// <param name="properties">All valid top-level exported static properties.</param>
     /// <param name="events">All valid top-level exported static events.</param>
     /// <param name="objects">All valid exported stateful objects and protocols.</param>
     /// <param name="callbackInterfaces">All valid exported <c>[SwiftProtocol]</c> reverse interfaces.</param>
@@ -31,6 +32,7 @@ internal static class DataFlowAnalyzer
     ) ComputeDirectionalTypes(
         TypeRegistry registry,
         IReadOnlyList<ExportedMethod> methods,
+        IReadOnlyList<ExportedStaticProperty> properties,
         IReadOnlyList<ExportedEvent> events,
         IReadOnlyList<ExportedObject> objects,
         IReadOnlyList<ExportedCallbackInterface> callbackInterfaces
@@ -49,6 +51,11 @@ internal static class DataFlowAnalyzer
         foreach (var method in methods)
         {
             PropagateMethod(method);
+        }
+
+        foreach (var property in properties)
+        {
+            PropagateStaticProperty(property);
         }
 
         foreach (var exportedEvent in events)
@@ -89,6 +96,11 @@ internal static class DataFlowAnalyzer
                         dtoDirections, unionDirections, enumDirections
                     );
                 }
+            }
+
+            foreach (var staticProperty in exportedObject.StaticProperties)
+            {
+                PropagateStaticProperty(staticProperty);
             }
 
             foreach (var method in exportedObject.InstanceMethods)
@@ -195,6 +207,27 @@ internal static class DataFlowAnalyzer
             {
                 PropagateDirection(
                     parameter.Type, DataFlowDirection.FromSwift,
+                    dtoByFullName, unionByFullName,
+                    dtoDirections, unionDirections, enumDirections
+                );
+            }
+        }
+
+        void PropagateStaticProperty(ExportedStaticProperty property)
+        {
+            if (!string.IsNullOrEmpty(property.GetterEntryPoint))
+            {
+                PropagateDirection(
+                    property.Type, DataFlowDirection.ToSwift,
+                    dtoByFullName, unionByFullName,
+                    dtoDirections, unionDirections, enumDirections
+                );
+            }
+
+            if (!string.IsNullOrEmpty(property.SetterEntryPoint))
+            {
+                PropagateDirection(
+                    property.Type, DataFlowDirection.FromSwift,
                     dtoByFullName, unionByFullName,
                     dtoDirections, unionDirections, enumDirections
                 );

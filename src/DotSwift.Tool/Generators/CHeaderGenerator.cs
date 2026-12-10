@@ -126,6 +126,12 @@ public static class CHeaderGenerator
             EmitMethodPrototype(sb, method, hasSelfParameter: false, manifest.SymbolPrefix, bufferType, asyncCallbackType);
         }
 
+        foreach (var property in manifest.Properties)
+        {
+            sb.AppendLine();
+            EmitStaticPropertyPrototypes(sb, property, manifest.SymbolPrefix, bufferType);
+        }
+
         foreach (var exportedEvent in manifest.Events)
         {
             sb.AppendLine();
@@ -170,6 +176,11 @@ public static class CHeaderGenerator
                         : $"{ToCType(property.Type, isReturn: false, manifest.SymbolPrefix)} value";
                     sb.AppendLine($"void {property.SetterEntryPoint}(void* self, {valueParam}, {bufferType}* out_error);");
                 }
+            }
+
+            foreach (var staticProperty in exportedObject.StaticProperties)
+            {
+                EmitStaticPropertyPrototypes(sb, staticProperty, manifest.SymbolPrefix, bufferType);
             }
 
             foreach (var method in exportedObject.InstanceMethods)
@@ -265,6 +276,35 @@ public static class CHeaderGenerator
 
         string parameterList = cParams.Count == 0 ? "void" : string.Join(", ", cParams);
         sb.AppendLine($"{returnType} {method.EntryPoint}({parameterList});");
+    }
+
+    /// <summary>
+    /// Emits C function prototypes for a static property's getter and/or setter.
+    /// </summary>
+    /// <param name="sb">The destination C header builder.</param>
+    /// <param name="property">The static property descriptor.</param>
+    /// <param name="symbolPrefix">The module-level C ABI symbol prefix used for callback struct typedef names.</param>
+    /// <param name="bufferType">The module's C buffer struct typedef name.</param>
+    private static void EmitStaticPropertyPrototypes(
+        StringBuilder sb,
+        ExportedStaticPropertyManifest property,
+        string symbolPrefix,
+        string bufferType)
+    {
+        if (!string.IsNullOrEmpty(property.GetterEntryPoint))
+        {
+            string returnType = property.Type.UsesBinaryWire || property.Type.Kind == "String"
+                ? bufferType
+                : ToCType(property.Type, isReturn: true, symbolPrefix);
+            sb.AppendLine($"{returnType} {property.GetterEntryPoint}({bufferType}* out_error);");
+        }
+        if (!string.IsNullOrEmpty(property.SetterEntryPoint))
+        {
+            string valueParam = property.Type.UsesBinaryWire || property.Type.Kind == "String"
+                ? "const uint8_t* value_data, int32_t value_len"
+                : $"{ToCType(property.Type, isReturn: false, symbolPrefix)} value";
+            sb.AppendLine($"void {property.SetterEntryPoint}({valueParam}, {bufferType}* out_error);");
+        }
     }
 
     /// <summary>

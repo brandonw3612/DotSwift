@@ -22,7 +22,7 @@ internal static class DiagnosticDescriptors
         isEnabledByDefault: true);
 
     /// <summary>
-    /// Diagnostic <c>DSW002</c>: reported when a class, method, or event decorated with <c>[SwiftExport]</c>
+    /// Diagnostic <c>DSW002</c>: reported when a class, method, property, or event decorated with <c>[SwiftExport]</c>
     /// is not both <c>public</c> and <c>static</c>.
     /// </summary>
     public static readonly DiagnosticDescriptor MustBePublicStatic = new(
