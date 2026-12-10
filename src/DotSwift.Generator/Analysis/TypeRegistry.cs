@@ -724,7 +724,11 @@ internal sealed class TypeRegistry(DiagnosticCollector diagnostics)
             }
 
             var members = membersBuilder.ToImmutable();
-            bool canConstruct = TryPlanConstruction(dtoType, members, out var constructorMemberIndices);
+            bool canConstruct = TryPlanConstruction(
+                dtoType,
+                members,
+                out var constructorMemberIndices,
+                out var initializerMemberIndices);
 
             if (requireConstructible && !canConstruct)
             {
@@ -746,6 +750,7 @@ internal sealed class TypeRegistry(DiagnosticCollector diagnostics)
                 canConstruct,
                 members,
                 constructorMemberIndices,
+                initializerMemberIndices,
                 SymbolMetadata.ExtractDocSummary(dtoType));
 
             return true;
@@ -884,10 +889,13 @@ internal sealed class TypeRegistry(DiagnosticCollector diagnostics)
                 if (rawMembers.Count == 0)
                 {
                     // Empty marker variant -> payload-less Swift enum case
-                    variantCanConstruct = variantType.IsValueType
-                                          || variantType.InstanceConstructors.Any(c =>
-                                              c.DeclaredAccessibility == Accessibility.Public &&
-                                              c.Parameters.Length == 0);
+                    var requiredMembers = SymbolMetadata.CollectRequiredMembers(variantType);
+                    var publicParameterlessCtor = variantType.InstanceConstructors.FirstOrDefault(c =>
+                        c.DeclaredAccessibility == Accessibility.Public && c.Parameters.Length == 0);
+                    bool setsRequired = publicParameterlessCtor is not null
+                        && SymbolMetadata.HasSetsRequiredMembersAttribute(publicParameterlessCtor);
+                    variantCanConstruct = (variantType.IsValueType || publicParameterlessCtor is not null)
+                                          && (requiredMembers.Count == 0 || setsRequired);
                     if (requireConstructible && !variantCanConstruct)
                     {
                         _diagnostics.Report(
@@ -1223,7 +1231,8 @@ internal sealed class TypeRegistry(DiagnosticCollector diagnostics)
     /// <summary>
     /// Plans how generated C# deserialization code will instantiate <paramref name="dtoType"/>:
     /// prefers a public parameterless constructor (or struct default) plus object initializers when all members are settable,
-    /// otherwise selects the largest public constructor whose parameters match <paramref name="members"/> case-insensitively.
+    /// otherwise selects the largest public constructor whose parameters match <paramref name="members"/> case-insensitively,
+    /// while respecting C# <c>required</c> members and <c>[SetsRequiredMembers]</c>.
     /// </summary>
     /// <param name="dtoType">The DTO type symbol to instantiate.</param>
     /// <param name="members">The ordered DTO members.</param>
@@ -1231,33 +1240,63 @@ internal sealed class TypeRegistry(DiagnosticCollector diagnostics)
     /// Receives the indices into <paramref name="members"/> corresponding to constructor arguments,
     /// or empty when using the parameterless constructor.
     /// </param>
+    /// <param name="initializerMemberIndices">
+    /// Receives the indices into <paramref name="members"/> to assign in the C# object initializer block.
+    /// </param>
     /// <returns><see langword="true"/> if a valid construction plan was found; otherwise, <see langword="false"/>.</returns>
     private static bool TryPlanConstruction(
         INamedTypeSymbol dtoType,
         ImmutableArray<ExportedDtoMember> members,
-        out ImmutableArray<int> constructorMemberIndices)
+        out ImmutableArray<int> constructorMemberIndices,
+        out ImmutableArray<int> initializerMemberIndices)
     {
-        // Strategy A: Public parameterless constructor (or struct default ctor) + all members directly settable
-        bool hasPublicParameterlessCtor = dtoType.InstanceConstructors.Any(c =>
-            c.DeclaredAccessibility == Accessibility.Public && c.Parameters.Length == 0);
+        var requiredMembers = SymbolMetadata.CollectRequiredMembers(dtoType);
+        var requiredMemberNames = new HashSet<string>(
+            requiredMembers.Select(r => r.Member.Name),
+            StringComparer.Ordinal);
+        bool allRequiredMembersExportedAndSettable = requiredMembers.All(req =>
+            req.IsPubliclySettable
+            && members.Any(m => string.Equals(m.CSharpName, req.Member.Name, StringComparison.Ordinal) && m.CanSetDirectly));
 
-        if ((hasPublicParameterlessCtor || dtoType.IsValueType) && members.All(m => m.CanSetDirectly))
+        // Strategy A: Public parameterless constructor (or struct default ctor) + all members directly settable
+        var publicParameterlessCtor = dtoType.InstanceConstructors.FirstOrDefault(c =>
+            c.DeclaredAccessibility == Accessibility.Public && c.Parameters.Length == 0);
+        bool paramlessSetsRequired = publicParameterlessCtor is not null
+            && SymbolMetadata.HasSetsRequiredMembersAttribute(publicParameterlessCtor);
+
+        if ((publicParameterlessCtor is not null || dtoType.IsValueType)
+            && members.All(m => m.CanSetDirectly)
+            && (requiredMembers.Count == 0 || paramlessSetsRequired || allRequiredMembersExportedAndSettable))
         {
             constructorMemberIndices = ImmutableArray<int>.Empty;
+            var allIndices = ImmutableArray.CreateBuilder<int>(members.Length);
+            for (int i = 0; i < members.Length; i++)
+            {
+                allIndices.Add(i);
+            }
+            initializerMemberIndices = allIndices.ToImmutable();
             return true;
         }
 
-        // Strategy B: Best matching public constructor (handles positional records and immutable classes)
+        // Strategy B: Best matching public constructor (handles positional records, immutable classes, and [SetsRequiredMembers])
         IMethodSymbol? bestConstructor = null;
         ImmutableArray<int> bestIndices = ImmutableArray<int>.Empty;
+        ImmutableArray<int> bestInitializerIndices = ImmutableArray<int>.Empty;
 
         foreach (var constructor in dtoType.InstanceConstructors
                      .Where(c => c.DeclaredAccessibility == Accessibility.Public)
-                     .OrderByDescending(c => c.Parameters.Length))
+                     .OrderByDescending(c => c.Parameters.Length)
+                     .ThenByDescending(SymbolMetadata.HasSetsRequiredMembersAttribute))
         {
             // Skip compiler-generated record copy constructors
             if (constructor.Parameters.Length == 1 &&
                 SymbolEqualityComparer.Default.Equals(constructor.Parameters[0].Type, dtoType))
+            {
+                continue;
+            }
+
+            bool setsRequired = SymbolMetadata.HasSetsRequiredMembersAttribute(constructor);
+            if (requiredMembers.Count > 0 && !setsRequired && !allRequiredMembersExportedAndSettable)
             {
                 continue;
             }
@@ -1290,13 +1329,23 @@ internal sealed class TypeRegistry(DiagnosticCollector diagnostics)
 
             if (!allMatched) continue;
 
+            var initIndices = ImmutableArray.CreateBuilder<int>();
             bool remainingSettable = true;
             for (int i = 0; i < members.Length; i++)
             {
-                if (!matchedSet.Contains(i) && !members[i].CanSetDirectly)
+                bool mustAssignRequired = !setsRequired && requiredMemberNames.Contains(members[i].CSharpName);
+                if (!matchedSet.Contains(i))
                 {
-                    remainingSettable = false;
-                    break;
+                    if (!members[i].CanSetDirectly)
+                    {
+                        remainingSettable = false;
+                        break;
+                    }
+                    initIndices.Add(i);
+                }
+                else if (mustAssignRequired)
+                {
+                    initIndices.Add(i);
                 }
             }
 
@@ -1304,6 +1353,7 @@ internal sealed class TypeRegistry(DiagnosticCollector diagnostics)
             {
                 bestConstructor = constructor;
                 bestIndices = matchedIndices.ToImmutable();
+                bestInitializerIndices = initIndices.ToImmutable();
                 break;
             }
         }
@@ -1311,10 +1361,12 @@ internal sealed class TypeRegistry(DiagnosticCollector diagnostics)
         if (bestConstructor is not null)
         {
             constructorMemberIndices = bestIndices;
+            initializerMemberIndices = bestInitializerIndices;
             return true;
         }
 
         constructorMemberIndices = ImmutableArray<int>.Empty;
+        initializerMemberIndices = ImmutableArray<int>.Empty;
         return false;
     }
 

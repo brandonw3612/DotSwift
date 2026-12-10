@@ -36,6 +36,9 @@ internal static class WellKnownTypes
     /// <summary>Fully qualified name of <see cref="System.FlagsAttribute"/>.</summary>
     public const string FlagsAttribute = "System.FlagsAttribute";
 
+    /// <summary>Fully qualified name of <c>System.Diagnostics.CodeAnalysis.SetsRequiredMembersAttribute</c>.</summary>
+    public const string SetsRequiredMembersAttribute = "System.Diagnostics.CodeAnalysis.SetsRequiredMembersAttribute";
+
     /// <summary>Fully qualified name of <see cref="System.Threading.CancellationToken"/>.</summary>
     public const string CancellationToken = "System.Threading.CancellationToken";
 

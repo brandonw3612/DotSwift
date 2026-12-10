@@ -77,6 +77,81 @@ internal static class SymbolMetadata
         );
 
     /// <summary>
+    /// Determines whether <paramref name="constructor"/> is decorated with
+    /// <c>[System.Diagnostics.CodeAnalysis.SetsRequiredMembers]</c>.
+    /// </summary>
+    /// <param name="constructor">The constructor method symbol to inspect.</param>
+    /// <returns><see langword="true"/> if the constructor sets all required members; otherwise, <see langword="false"/>.</returns>
+    public static bool HasSetsRequiredMembersAttribute(IMethodSymbol constructor) =>
+        constructor.GetAttributes().Any(attribute =>
+            attribute.AttributeClass?.ToDisplayString() == WellKnownTypes.SetsRequiredMembersAttribute
+        );
+
+    /// <summary>
+    /// Collects all C# <c>required</c> instance properties and fields declared across <paramref name="type"/>
+    /// and its ancestor classes in base-to-derived declaration order, deduplicating overridden members by name.
+    /// </summary>
+    /// <param name="type">The concrete class or struct symbol to inspect.</param>
+    /// <returns>
+    /// Ordered tuples containing each required member symbol, its resolved type symbol, and whether it can be
+    /// assigned in a public object initializer from generated bridge code.
+    /// </returns>
+    public static List<(ISymbol Member, ITypeSymbol Type, bool IsPubliclySettable)> CollectRequiredMembers(INamedTypeSymbol type)
+    {
+        var hierarchy = new List<INamedTypeSymbol>();
+        for (var current = type;
+             current is not null && current.SpecialType == SpecialType.None;
+             current = current.BaseType)
+        {
+            hierarchy.Add(current);
+        }
+        hierarchy.Reverse();
+
+        var ordered = new List<(ISymbol Member, ITypeSymbol Type, bool IsPubliclySettable)>();
+        var indexByName = new Dictionary<string, int>(StringComparer.Ordinal);
+
+        foreach (var current in hierarchy)
+        {
+            foreach (var member in current.GetMembers())
+            {
+                if (member.IsStatic) continue;
+
+                if (member is IPropertySymbol { IsRequired: true, IsIndexer: false } property)
+                {
+                    bool isPubliclySettable = property.DeclaredAccessibility == Accessibility.Public
+                        && property.SetMethod is { DeclaredAccessibility: Accessibility.Public };
+                    var entry = ((ISymbol)property, property.Type, isPubliclySettable);
+                    if (indexByName.TryGetValue(property.Name, out int existingIndex))
+                    {
+                        ordered[existingIndex] = entry;
+                    }
+                    else
+                    {
+                        indexByName[property.Name] = ordered.Count;
+                        ordered.Add(entry);
+                    }
+                }
+                else if (member is IFieldSymbol { IsRequired: true, IsImplicitlyDeclared: false, IsConst: false } field)
+                {
+                    bool isPubliclySettable = field.DeclaredAccessibility == Accessibility.Public && !field.IsReadOnly;
+                    var entry = ((ISymbol)field, field.Type, isPubliclySettable);
+                    if (indexByName.TryGetValue(field.Name, out int existingIndex))
+                    {
+                        ordered[existingIndex] = entry;
+                    }
+                    else
+                    {
+                        indexByName[field.Name] = ordered.Count;
+                        ordered.Add(entry);
+                    }
+                }
+            }
+        }
+
+        return ordered;
+    }
+
+    /// <summary>
     /// Reads a named <see cref="bool"/> property from <paramref name="attribute"/>.
     /// </summary>
     /// <param name="attribute">The attribute data to inspect, or <see langword="null"/>.</param>

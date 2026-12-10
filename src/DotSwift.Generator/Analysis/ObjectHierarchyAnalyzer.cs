@@ -481,12 +481,81 @@ internal static class ObjectHierarchyAnalyzer
                   && SymbolEqualityComparer.Default.Equals(c.Parameters[0].Type, spec.TargetType)
                 )
             )
+            // Process [SetsRequiredMembers] constructors first so they win Swift signature deduplication
+            .OrderByDescending(SymbolMetadata.HasSetsRequiredMembersAttribute)
             .ToList();
 
-        var builder = ImmutableArray.CreateBuilder<ExportedObjectConstructor>(publicConstructors.Count);
-        for (int index = 0; index < publicConstructors.Count; index++)
+        if (publicConstructors.Count == 0)
         {
-            var constructor = publicConstructors[index];
+            return ImmutableArray<ExportedObjectConstructor>.Empty;
+        }
+
+        var requiredMembers = SymbolMetadata.CollectRequiredMembers(spec.TargetType);
+        bool resolvedRequiredAttempted = false;
+        List<(string CSharpName, string DefaultParamName, TypeRef Type)>? resolvedRequiredMembers = null;
+
+        List<(string CSharpName, string DefaultParamName, TypeRef Type)>? TryGetResolvedRequiredMembers()
+        {
+            if (resolvedRequiredAttempted)
+            {
+                return resolvedRequiredMembers;
+            }
+
+            resolvedRequiredAttempted = true;
+            if (requiredMembers.Count == 0)
+            {
+                resolvedRequiredMembers = [];
+                return resolvedRequiredMembers;
+            }
+
+            foreach (var req in requiredMembers)
+            {
+                if (!req.IsPubliclySettable || SymbolMetadata.HasIgnoreAttribute(req.Member))
+                {
+                    return null;
+                }
+            }
+
+            var resolved = new List<(string CSharpName, string DefaultParamName, TypeRef Type)>(requiredMembers.Count);
+            foreach (var req in requiredMembers)
+            {
+                if (!registry.TryResolve(
+                    req.Type,
+                    allowVoid: false,
+                    requireConstructible: true,
+                    req.Member.Locations.FirstOrDefault(),
+                    $"{spec.TargetType.Name}.{req.Member.Name}",
+                    out var reqType))
+                {
+                    return null;
+                }
+
+                resolved.Add((req.Member.Name, SwiftNaming.ToLowerCamelCase(req.Member.Name), reqType));
+            }
+
+            resolvedRequiredMembers = resolved;
+            return resolvedRequiredMembers;
+        }
+
+        var candidates = new List<(
+            EquatableArray<ExportedParameter> Parameters,
+            EquatableArray<string> RequiredInitializerMemberNames,
+            string? DocComment)>(publicConstructors.Count);
+        var seenSignatures = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var constructor in publicConstructors)
+        {
+            bool setsRequired = SymbolMetadata.HasSetsRequiredMembersAttribute(constructor);
+            List<(string CSharpName, string DefaultParamName, TypeRef Type)>? requiredForCtor = null;
+            if (!setsRequired && requiredMembers.Count > 0)
+            {
+                requiredForCtor = TryGetResolvedRequiredMembers();
+                if (requiredForCtor is null)
+                {
+                    continue;
+                }
+            }
+
             string ownerContext = $"{spec.TargetType.Name}..ctor";
             if (!MethodExtractor.TryExtractParameters(
                 constructor.Parameters,
@@ -499,16 +568,65 @@ internal static class ObjectHierarchyAnalyzer
             ))
                 continue;
 
-            string baseEntryPoint = publicConstructors.Count == 1
+            var requiredNames = EquatableArray<string>.Empty;
+            if (requiredForCtor is { Count: > 0 })
+            {
+                var usedParamNames = new HashSet<string>(
+                    exportedParameters.Select(p => p.Name),
+                    StringComparer.Ordinal);
+                var combinedParams = ImmutableArray.CreateBuilder<ExportedParameter>(
+                    exportedParameters.Length + requiredForCtor.Count);
+                var reqNameBuilder = ImmutableArray.CreateBuilder<string>(requiredForCtor.Count);
+
+                foreach (var p in exportedParameters)
+                {
+                    combinedParams.Add(p);
+                }
+
+                foreach (var (cSharpName, defaultParamName, reqType) in requiredForCtor)
+                {
+                    string paramName = defaultParamName;
+                    int suffix = 2;
+                    while (!usedParamNames.Add(paramName))
+                    {
+                        paramName = $"{defaultParamName}{suffix++}";
+                    }
+
+                    combinedParams.Add(new ExportedParameter(paramName, reqType));
+                    reqNameBuilder.Add(cSharpName);
+                }
+
+                exportedParameters = combinedParams.ToImmutable();
+                requiredNames = reqNameBuilder.ToImmutable();
+            }
+
+            string signatureKey = string.Join(
+                ",",
+                exportedParameters
+                    .Where(p => p.Type.Kind != SwiftTypeKind.CancellationToken)
+                    .Select(p => $"{p.Name}:{p.Type.CSharpFullName}"));
+            if (!seenSignatures.Add(signatureKey))
+            {
+                continue;
+            }
+
+            candidates.Add((exportedParameters, requiredNames, SymbolMetadata.ExtractDocSummary(constructor)));
+        }
+
+        var builder = ImmutableArray.CreateBuilder<ExportedObjectConstructor>(candidates.Count);
+        for (int index = 0; index < candidates.Count; index++)
+        {
+            var candidate = candidates[index];
+            string baseEntryPoint = candidates.Count == 1
                 ? $"{symbolPrefix}_{objectSnakeName}_new"
                 : $"{symbolPrefix}_{objectSnakeName}_new_{index}";
             string entryPoint = SwiftNaming.AllocateUniqueEntryPoint(baseEntryPoint, usedEntryPoints);
 
             builder.Add(new ExportedObjectConstructor(
                 entryPoint,
-                exportedParameters,
-                SymbolMetadata.ExtractDocSummary(constructor))
-            );
+                candidate.Parameters,
+                candidate.DocComment,
+                candidate.RequiredInitializerMemberNames));
         }
 
         return builder.ToImmutable();

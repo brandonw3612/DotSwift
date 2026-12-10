@@ -42,6 +42,13 @@ internal sealed record ExportedDto
     public EquatableArray<int> ConstructorMemberIndices { get; }
 
     /// <summary>
+    /// Gets the ordered member indices assigned in the C# object initializer block after invoking the constructor.
+    /// Includes unmatched settable members as well as any <c>required</c> members when the chosen constructor
+    /// is not decorated with <c>[SetsRequiredMembers]</c>.
+    /// </summary>
+    public EquatableArray<int> InitializerMemberIndices { get; }
+
+    /// <summary>
     /// Initializes a new instance of the <see cref="ExportedDto"/> record.
     /// </summary>
     /// <param name="cSharpFullName">The fully qualified C# DTO type name.</param>
@@ -51,6 +58,7 @@ internal sealed record ExportedDto
     /// <param name="canConstruct">Whether a valid construction strategy exists for deserialization.</param>
     /// <param name="members">The ordered DTO members.</param>
     /// <param name="constructorMemberIndices">Indices into <paramref name="members"/> passed to the selected constructor.</param>
+    /// <param name="initializerMemberIndices">Indices into <paramref name="members"/> assigned in the object initializer.</param>
     /// <param name="docComment">Optional XML doc summary.</param>
     /// <param name="direction">The ABI data-flow direction(s).</param>
     public ExportedDto(
@@ -61,6 +69,7 @@ internal sealed record ExportedDto
         bool canConstruct,
         EquatableArray<ExportedDtoMember> members,
         EquatableArray<int> constructorMemberIndices,
+        EquatableArray<int> initializerMemberIndices,
         string? docComment = null,
         DataFlowDirection direction = DataFlowDirection.Both)
     {
@@ -71,6 +80,7 @@ internal sealed record ExportedDto
         CanConstruct = canConstruct;
         Members = members;
         ConstructorMemberIndices = constructorMemberIndices;
+        InitializerMemberIndices = initializerMemberIndices;
         DocComment = docComment;
         Direction = direction;
     }
@@ -81,5 +91,5 @@ internal sealed record ExportedDto
     /// <param name="direction">The computed data-flow direction flags.</param>
     /// <returns>A new <see cref="ExportedDto"/> instance with <paramref name="direction"/> applied.</returns>
     public ExportedDto WithDirection(DataFlowDirection direction)
-        => new(CSharpFullName, SwiftName, CodecId, IsValueType, CanConstruct, Members, ConstructorMemberIndices, DocComment, direction);
+        => new(CSharpFullName, SwiftName, CodecId, IsValueType, CanConstruct, Members, ConstructorMemberIndices, InitializerMemberIndices, DocComment, direction);
 }

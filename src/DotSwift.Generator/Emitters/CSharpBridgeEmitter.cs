@@ -992,7 +992,24 @@ internal static class CSharpBridgeEmitter
             codecIdsByFullName,
             callbackProxyNamesByFullName,
             ref tempId);
-        sb.AppendLine($"            var __instance = new {exportedObject.CSharpFullName}({string.Join(", ", callArgs)});");
+        int ctorArgCount = constructor.Parameters.Length - constructor.RequiredInitializerMemberNames.Length;
+        string ctorArgsText = string.Join(", ", callArgs.Take(ctorArgCount));
+        if (constructor.RequiredInitializerMemberNames.Length == 0)
+        {
+            sb.AppendLine($"            var __instance = new {exportedObject.CSharpFullName}({ctorArgsText});");
+        }
+        else
+        {
+            sb.AppendLine($"            var __instance = new {exportedObject.CSharpFullName}({ctorArgsText})");
+            sb.AppendLine("            {");
+            for (int i = 0; i < constructor.RequiredInitializerMemberNames.Length; i++)
+            {
+                string memberName = constructor.RequiredInitializerMemberNames[i];
+                string argExpr = callArgs[ctorArgCount + i];
+                sb.AppendLine($"                {memberName} = {argExpr},");
+            }
+            sb.AppendLine("            };");
+        }
         sb.AppendLine("            return global::DotSwift.Runtime.DotSwiftObjectHandle.Alloc(__instance);");
         sb.AppendLine("        }");
         EmitSyncErrorCatch(sb, returnDefaultExpression: "0");

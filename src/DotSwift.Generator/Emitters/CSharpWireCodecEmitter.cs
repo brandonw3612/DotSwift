@@ -85,15 +85,11 @@ internal static class CSharpWireCodecEmitter
                 EmitReadValue(sb, dto.Members[i].Type, variableName, "r", "        ", codecIdsByFullName, callbackProxyNamesByFullName, ref tempId);
             }
 
-            var constructorIndices = new HashSet<int>(dto.ConstructorMemberIndices);
             string constructorArgs = string.Join(", ", dto.ConstructorMemberIndices.Select(idx => memberVariables[idx]));
-            var initializerAssignments = new List<string>();
-            for (int i = 0; i < dto.Members.Length; i++)
+            var initializerAssignments = new List<string>(dto.InitializerMemberIndices.Length);
+            foreach (int i in dto.InitializerMemberIndices)
             {
-                if (!constructorIndices.Contains(i) && dto.Members[i].CanSetDirectly)
-                {
-                    initializerAssignments.Add($"{dto.Members[i].CSharpName} = {memberVariables[i]}");
-                }
+                initializerAssignments.Add($"{dto.Members[i].CSharpName} = {memberVariables[i]}");
             }
 
             if (initializerAssignments.Count == 0)
