@@ -11,9 +11,10 @@ namespace DotSwift.Generator.Analysis;
 internal static class PropertyExtractor
 {
     /// <summary>
-    /// Extracts all eligible public static properties from the target type specified by a <c>[SwiftStatic]</c> attribute,
+    /// Extracts all eligible public static properties from <paramref name="targetType"/> discovered via a <c>[SwiftStatic]</c> attribute,
     /// applying optional <c>Include</c>, <c>Exclude</c>, and <c>[SwiftIgnore]</c> filters.
     /// </summary>
+    /// <param name="targetType">The validated target type whose static properties should be exported.</param>
     /// <param name="attribute">The <c>[SwiftStatic]</c> attribute data.</param>
     /// <param name="symbolPrefix">The module-level C ABI symbol prefix.</param>
     /// <param name="registry">The type registry used to resolve property types.</param>
@@ -22,6 +23,7 @@ internal static class PropertyExtractor
     /// <param name="processedPropertySymbols">Set of already processed property symbols to avoid duplicate exports.</param>
     /// <param name="diagnostics">The diagnostic collector for reporting extraction errors.</param>
     public static void ExtractSwiftStaticAttribute(
+        INamedTypeSymbol targetType,
         AttributeData attribute,
         string symbolPrefix,
         TypeRegistry registry,
@@ -30,10 +32,6 @@ internal static class PropertyExtractor
         HashSet<ISymbol> processedPropertySymbols,
         DiagnosticCollector diagnostics)
     {
-        if (attribute.ConstructorArguments.Length == 0
-            || attribute.ConstructorArguments[0].Value is not INamedTypeSymbol targetType)
-            return;
-
         string? typeSwiftName = SymbolMetadata.GetNamedStringArgument(attribute, "Name");
         HashSet<string>? includedNames = SymbolMetadata.GetNamedStringArrayArgument(attribute, "Include");
         HashSet<string>? excludedNames = SymbolMetadata.GetNamedStringArrayArgument(attribute, "Exclude");

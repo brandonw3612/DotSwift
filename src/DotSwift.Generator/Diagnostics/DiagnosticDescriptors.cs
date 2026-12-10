@@ -91,4 +91,28 @@ internal static class DiagnosticDescriptors
         category: Category,
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true);
+
+    /// <summary>
+    /// Diagnostic <c>DSW008</c>: reported when a <c>[SwiftObject]</c> declaration is applied without a target type at
+    /// assembly scope or targets an unsupported type such as a value type, static class, or open generic type.
+    /// </summary>
+    public static readonly DiagnosticDescriptor InvalidSwiftObject = new(
+        id: "DSW008",
+        title: "Invalid SwiftObject definition",
+        messageFormat: "Invalid [SwiftObject] for '{0}': {1}",
+        category: Category,
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    /// <summary>
+    /// Diagnostic <c>DSW009</c>: reported when a <c>[SwiftStatic]</c> declaration is applied without a target type at
+    /// assembly scope or targets an unsupported type such as an interface or open generic type.
+    /// </summary>
+    public static readonly DiagnosticDescriptor InvalidSwiftStatic = new(
+        id: "DSW009",
+        title: "Invalid SwiftStatic definition",
+        messageFormat: "Invalid [SwiftStatic] for '{0}': {1}",
+        category: Category,
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
 }

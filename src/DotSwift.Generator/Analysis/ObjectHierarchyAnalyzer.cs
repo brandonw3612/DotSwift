@@ -889,7 +889,7 @@ internal static class ObjectHierarchyAnalyzer
         {
             foreach (var member in scanType.GetMembers().OfType<IMethodSymbol>())
             {
-                if (member.MethodKind != MethodKind.Ordinary || member.IsStatic) continue;
+                if (member.MethodKind != MethodKind.Ordinary || member.IsStatic || member.IsImplicitlyDeclared) continue;
                 if (member.DeclaredAccessibility != Accessibility.Public) continue;
                 if (SymbolMetadata.HasIgnoreAttribute(member)) continue;
                 if (isDisposable && member.Name == "Dispose" && member.Parameters.Length == 0) continue;
@@ -957,7 +957,7 @@ internal static class ObjectHierarchyAnalyzer
         var staticMethods = new List<ExportedMethod>();
         foreach (var member in spec.TargetType.GetMembers().OfType<IMethodSymbol>())
         {
-            if (member.MethodKind != MethodKind.Ordinary || !member.IsStatic || member.IsAbstract) continue;
+            if (member.MethodKind != MethodKind.Ordinary || !member.IsStatic || member.IsAbstract || member.IsImplicitlyDeclared) continue;
             if (member.DeclaredAccessibility != Accessibility.Public) continue;
             if (SymbolMetadata.HasIgnoreAttribute(member)) continue;
             if (includedNames is not null && !includedNames.Contains(member.Name)) continue;

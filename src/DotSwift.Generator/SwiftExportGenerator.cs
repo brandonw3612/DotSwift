@@ -59,7 +59,7 @@ public sealed class SwiftExportGenerator : IIncrementalGenerator
         var staticHolderTypes = context.SyntaxProvider
             .ForAttributeWithMetadataName(
                 WellKnownTypes.SwiftStaticAttribute,
-                predicate: static (node, _) => node is ClassDeclarationSyntax,
+                predicate: static (node, _) => node is ClassDeclarationSyntax or StructDeclarationSyntax or RecordDeclarationSyntax,
                 transform: static (ctx, _) => GetTargetTypeMetadataName(ctx.TargetSymbol))
             .Where(static name => name is not null)
             .Collect()
@@ -69,7 +69,7 @@ public sealed class SwiftExportGenerator : IIncrementalGenerator
         var objectHolderTypes = context.SyntaxProvider
             .ForAttributeWithMetadataName(
                 WellKnownTypes.SwiftObjectAttribute,
-                predicate: static (node, _) => node is ClassDeclarationSyntax,
+                predicate: static (node, _) => node is ClassDeclarationSyntax or InterfaceDeclarationSyntax or RecordDeclarationSyntax,
                 transform: static (ctx, _) => GetTargetTypeMetadataName(ctx.TargetSymbol))
             .Where(static name => name is not null)
             .Collect()
@@ -188,7 +188,7 @@ public sealed class SwiftExportGenerator : IIncrementalGenerator
         var exportTargetTypes = ResolveTargetTypes(compilation, exportTargetTypeNames, ref assemblyTypeFallback);
 
         // Phase 1: Discover stateful objects, reverse callback interfaces, and polymorphic unions before resolving signatures
-        var objectSpecs = CollectObjectSpecs(compilation, objectHolders, registry);
+        var objectSpecs = CollectObjectSpecs(compilation, objectHolders, registry, diagnostics);
         var callbackSpecs = CollectCallbackInterfaceSpecs(compilation, callbackHolders, registry, diagnostics);
         RegisterUnionSpecs(compilation, unionHolders, registry);
 
@@ -403,25 +403,83 @@ public sealed class SwiftExportGenerator : IIncrementalGenerator
     }
 
     /// <summary>
-    /// Discovers all assembly-level and class-level <c>[SwiftObject]</c> declarations and pre-registers them in <paramref name="registry"/>.
+    /// Discovers all assembly-level and type-level <c>[SwiftObject]</c> declarations, validates target types,
+    /// and pre-registers them in <paramref name="registry"/>.
     /// </summary>
     /// <param name="compilation">The compilation whose assembly attributes are scanned.</param>
-    /// <param name="objectHolders">Type symbols carrying class-level <c>[SwiftObject]</c> attributes.</param>
+    /// <param name="objectHolders">Type symbols carrying type-level <c>[SwiftObject]</c> attributes.</param>
     /// <param name="registry">The type registry receiving object stubs prior to signature resolution.</param>
+    /// <param name="diagnostics">The diagnostic collector for reporting invalid object declarations.</param>
     /// <returns>The deduplicated list of discovered <see cref="ObjectSpec"/> entries.</returns>
     private static List<ObjectSpec> CollectObjectSpecs(
         Compilation compilation,
         List<INamedTypeSymbol> objectHolders,
-        TypeRegistry registry)
+        TypeRegistry registry,
+        DiagnosticCollector diagnostics)
     {
         var objectSpecs = new List<ObjectSpec>();
         var seenObjectTypes = new HashSet<string>(StringComparer.Ordinal);
 
-        void CollectAttribute(AttributeData attribute)
+        void CollectAttribute(AttributeData attribute, INamedTypeSymbol? declaringHolder)
         {
             if (attribute.AttributeClass?.ToDisplayString() != WellKnownTypes.SwiftObjectAttribute) return;
-            if (attribute.ConstructorArguments.Length == 0 || attribute.ConstructorArguments[0].Value is not INamedTypeSymbol targetType) return;
-            if (targetType.IsValueType || targetType.IsStatic || targetType.IsUnboundGenericType) return;
+
+            Location? location = attribute.ApplicationSyntaxReference?.GetSyntax().GetLocation()
+                ?? declaringHolder?.Locations.FirstOrDefault();
+
+            INamedTypeSymbol? targetType;
+            if (attribute.ConstructorArguments.Length > 0)
+            {
+                targetType = attribute.ConstructorArguments[0].Value as INamedTypeSymbol;
+            }
+            else
+            {
+                if (declaringHolder is null)
+                {
+                    diagnostics.Report(
+                        DiagnosticDescriptors.InvalidSwiftObject,
+                        location,
+                        compilation.AssemblyName ?? "assembly",
+                        "parameterless [SwiftObject] can only be applied directly to a class or interface; specify [SwiftObject(typeof(MyType))] otherwise");
+                    return;
+                }
+                targetType = declaringHolder;
+            }
+
+            if (targetType is null) return;
+
+            location ??= targetType.Locations.FirstOrDefault();
+
+            if (targetType.IsStatic)
+            {
+                diagnostics.Report(
+                    DiagnosticDescriptors.InvalidSwiftObject,
+                    location,
+                    targetType.ToDisplayString(),
+                    "target type cannot be a static class; use [SwiftStatic] or [SwiftExport] instead");
+                return;
+            }
+
+            if (targetType.IsValueType || targetType.TypeKind is not (TypeKind.Class or TypeKind.Interface))
+            {
+                diagnostics.Report(
+                    DiagnosticDescriptors.InvalidSwiftObject,
+                    location,
+                    targetType.ToDisplayString(),
+                    "target type must be a non-static class or interface");
+                return;
+            }
+
+            if (targetType.IsUnboundGenericType
+                || (targetType.IsGenericType && targetType.TypeArguments.Any(a => a.TypeKind == TypeKind.TypeParameter)))
+            {
+                diagnostics.Report(
+                    DiagnosticDescriptors.InvalidSwiftObject,
+                    location,
+                    targetType.ToDisplayString(),
+                    "target type must be a closed class or interface");
+                return;
+            }
 
             string fullName = targetType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
             if (!seenObjectTypes.Add(fullName)) return;
@@ -429,20 +487,20 @@ public sealed class SwiftExportGenerator : IIncrementalGenerator
             bool isInterface = targetType.TypeKind == TypeKind.Interface;
             string swiftName = SymbolMetadata.GetNamedStringArgument(attribute, "Name")
                 ?? SwiftNaming.DefaultSwiftNameForType(targetType);
-            registry.RegisterObjectStub(fullName, swiftName, isInterface, targetType.Locations.FirstOrDefault());
+            registry.RegisterObjectStub(fullName, swiftName, isInterface, location);
             objectSpecs.Add(new ObjectSpec(targetType, attribute, fullName, swiftName));
         }
 
         foreach (var attribute in compilation.Assembly.GetAttributes())
         {
-            CollectAttribute(attribute);
+            CollectAttribute(attribute, declaringHolder: null);
         }
 
         foreach (var holder in objectHolders)
         {
             foreach (var attribute in holder.GetAttributes())
             {
-                CollectAttribute(attribute);
+                CollectAttribute(attribute, declaringHolder: holder);
             }
         }
 
@@ -624,32 +682,75 @@ public sealed class SwiftExportGenerator : IIncrementalGenerator
         HashSet<ISymbol> processedEventSymbols,
         DiagnosticCollector diagnostics)
     {
+        void ProcessAttribute(AttributeData attribute, INamedTypeSymbol? declaringHolder)
+        {
+            if (attribute.AttributeClass?.ToDisplayString() != WellKnownTypes.SwiftStaticAttribute) return;
+
+            Location? location = attribute.ApplicationSyntaxReference?.GetSyntax().GetLocation()
+                ?? declaringHolder?.Locations.FirstOrDefault();
+
+            INamedTypeSymbol? targetType;
+            if (attribute.ConstructorArguments.Length > 0)
+            {
+                targetType = attribute.ConstructorArguments[0].Value as INamedTypeSymbol;
+            }
+            else
+            {
+                if (declaringHolder is null)
+                {
+                    diagnostics.Report(
+                        DiagnosticDescriptors.InvalidSwiftStatic,
+                        location,
+                        compilation.AssemblyName ?? "assembly",
+                        "parameterless [SwiftStatic] can only be applied directly to a class or struct; specify [SwiftStatic(typeof(MyType))] otherwise");
+                    return;
+                }
+                targetType = declaringHolder;
+            }
+
+            if (targetType is null) return;
+
+            location ??= targetType.Locations.FirstOrDefault();
+
+            if (targetType.TypeKind is not (TypeKind.Class or TypeKind.Struct))
+            {
+                diagnostics.Report(
+                    DiagnosticDescriptors.InvalidSwiftStatic,
+                    location,
+                    targetType.ToDisplayString(),
+                    "target type must be a class or struct");
+                return;
+            }
+
+            if (targetType.IsUnboundGenericType
+                || (targetType.IsGenericType && targetType.TypeArguments.Any(a => a.TypeKind == TypeKind.TypeParameter)))
+            {
+                diagnostics.Report(
+                    DiagnosticDescriptors.InvalidSwiftStatic,
+                    location,
+                    targetType.ToDisplayString(),
+                    "target type must be a closed type");
+                return;
+            }
+
+            MethodExtractor.ExtractSwiftStaticAttribute(
+                targetType, attribute, symbolPrefix, registry, methods, usedEntryPoints, processedMethodSymbols, diagnostics);
+            PropertyExtractor.ExtractSwiftStaticAttribute(
+                targetType, attribute, symbolPrefix, registry, properties, usedEntryPoints, processedPropertySymbols, diagnostics);
+            EventExtractor.ExtractSwiftStaticAttribute(
+                targetType, attribute, symbolPrefix, registry, events, usedEntryPoints, processedEventSymbols, diagnostics);
+        }
+
         foreach (var attribute in compilation.Assembly.GetAttributes())
         {
-            if (attribute.AttributeClass?.ToDisplayString() == WellKnownTypes.SwiftStaticAttribute)
-            {
-                MethodExtractor.ExtractSwiftStaticAttribute(
-                    attribute, symbolPrefix, registry, methods, usedEntryPoints, processedMethodSymbols, diagnostics);
-                PropertyExtractor.ExtractSwiftStaticAttribute(
-                    attribute, symbolPrefix, registry, properties, usedEntryPoints, processedPropertySymbols, diagnostics);
-                EventExtractor.ExtractSwiftStaticAttribute(
-                    attribute, symbolPrefix, registry, events, usedEntryPoints, processedEventSymbols, diagnostics);
-            }
+            ProcessAttribute(attribute, declaringHolder: null);
         }
 
         foreach (var holder in staticHolders)
         {
             foreach (var attribute in holder.GetAttributes())
             {
-                if (attribute.AttributeClass?.ToDisplayString() == WellKnownTypes.SwiftStaticAttribute)
-                {
-                    MethodExtractor.ExtractSwiftStaticAttribute(
-                        attribute, symbolPrefix, registry, methods, usedEntryPoints, processedMethodSymbols, diagnostics);
-                    PropertyExtractor.ExtractSwiftStaticAttribute(
-                        attribute, symbolPrefix, registry, properties, usedEntryPoints, processedPropertySymbols, diagnostics);
-                    EventExtractor.ExtractSwiftStaticAttribute(
-                        attribute, symbolPrefix, registry, events, usedEntryPoints, processedEventSymbols, diagnostics);
-                }
+                ProcessAttribute(attribute, declaringHolder: holder);
             }
         }
     }
