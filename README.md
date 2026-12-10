@@ -6,7 +6,6 @@
   <a href="https://github.com/brandonw3612/DotSwift/blob/main/LICENSE">
     <img alt="GitHub" src="https://img.shields.io/github/license/brandonw3612/DotSwift">
   </a>
-  &nbsp;
   <a href="https://www.nuget.org/packages/DotSwift">
     <img alt="NuGet Package" src="https://img.shields.io/nuget/v/DotSwift">
   </a>
@@ -95,7 +94,7 @@ dotnet add MyApp.Bridge package DotSwift
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="DotSwift" Version="0.3.0" />
+    <PackageReference Include="DotSwift" Version="0.3.1" />
     <ProjectReference Include="..\MyApp.Core\MyApp.Core.csproj" />
   </ItemGroup>
 </Project>
@@ -174,11 +173,11 @@ Export existing .NET types without modifying your business libraries (`using Dot
 
 | Attribute | Target | Options | Purpose |
 | --- | --- | --- | --- |
-| `[SwiftStatic(typeof(T))]` | Assembly, Class | `Name`, `Include`, `Exclude` | Exports public static methods and events of `T` as a Swift enum namespace. |
-| `[SwiftObject(typeof(T))]` | Assembly, Class | `Name`, `Include`, `Exclude` | Exports a class, abstract class, or interface as a stateful Swift reference type backed by a `GCHandle`. |
+| `[SwiftStatic(typeof(T))]` | Assembly, Class, Struct | `Name`, `Include`, `Exclude` | Exports public static methods, properties, and events of `T` as a Swift enum namespace (also supports parameterless `[SwiftStatic]` directly on a class, record, or struct). |
+| `[SwiftObject(typeof(T))]` | Assembly, Class, Interface | `Name`, `Include`, `Exclude` | Exports a class, abstract class, record class, or interface as a stateful Swift reference type backed by a `GCHandle` (also supports parameterless `[SwiftObject]` directly on a class, record class, or interface). |
 | `[SwiftProtocol(typeof(T))]` | Assembly, Class, Interface | `Name` | Exports a .NET interface as a reverse Swift `protocol` that Swift `class`, `actor`, or `struct` types can implement and pass back into .NET (also supports parameterless `[SwiftProtocol]` directly on an interface). |
 | `[SwiftUnion(typeof(TBase), typeof(V1), ...)]` | Assembly, Class, Interface | `Name` | Exports a closed polymorphic DTO hierarchy as a Swift associated-value `enum`. |
-| `[SwiftExport]` | `public static` Class, Method, or Event | `Name`, `EntryPoint`, `NoThrow` | Directly exports a static class, individual static method, or static event from the Bridge project. |
+| `[SwiftExport]` | `public static` Class, Method, Property, or Event | `Name`, `EntryPoint`, `NoThrow` | Directly exports a static class, individual static method, static property, or static event from the Bridge project. |
 | `[SwiftIgnore]` | Property, Field, Constructor, Method, Event | — | Excludes a member from Swift code generation and binary serialization (`[JsonIgnore]` is also honored). |
 
 ---
@@ -226,12 +225,12 @@ Closed discriminated hierarchies declared with `[SwiftUnion]` — or automatical
 
 ### Stateful Objects, Protocols & Inheritance
 
-Non-invasively expose stateful .NET classes, abstract base classes, and interfaces via `[assembly: SwiftObject(typeof(...))]`:
+Non-invasively expose stateful .NET classes, abstract base classes, record classes, and interfaces via `[assembly: SwiftObject(typeof(...))]` (or directly with `[SwiftObject]`):
 
 - **Interfaces** become Swift `protocol`s (automatically stripping a leading `I` prefix, e.g. `IAlbumStore` → `AlbumStore`), complete with default-argument overloads and multi-interface conflict disambiguation.
 - **Abstract classes and base classes** preserve Swift class inheritance; concrete leaf classes are emitted as `final class`.
 - **Polymorphic runtime wrapping**: objects returned as a base class or protocol are inspected on the .NET side and wrapped as their most-derived exported Swift subclass, so Swift `as?` downcasting works out of the box.
-- **Full member support**: public constructors (`init(...) throws`), readable/writable properties (throwing getters/setters), instance methods, static factory methods, async/streaming members, and instance/static C# events.
+- **Full member support**: public constructors (`init(...) throws`, including inherited C# `required` member initializers and `[SetsRequiredMembers]`), readable/writable instance and static properties (throwing getters/setters, or non-throwing `{ get set }` static properties with `NoThrow = true`), instance methods, static factory methods, async/streaming members, and instance/static C# events.
 - **Lifecycle & Deterministic Disposal**: Swift `deinit` only frees the .NET `GCHandle` and never automatically calls `IDisposable.Dispose()` (avoiding premature disposal of shared, callback-passed, or .NET-retained instances). `IDisposable` types conform to `DotSwiftDisposable`, exposing both an explicit throwing `dispose()` method and C# `using`-style `use(_:)` helpers (sync & async).
 
 ---
@@ -260,7 +259,7 @@ Pass Swift closures and Swift-implemented protocols back into .NET with full Swi
 ### Error Handling & Non-Throwing Helpers
 
 - Unhandled .NET exceptions in synchronous, async, and streaming exports are serialized across the C ABI as `DotSwiftError` (conforming to `Error`, `LocalizedError`, `Sendable`, and `Equatable`), preserving `typeName`, `message`, and `stackTrace`.
-- Mark pure synchronous helpers with `[SwiftExport(NoThrow = true)]` to emit non-throwing Swift functions usable directly inside SwiftUI `ViewBuilder` blocks without `try`.
+- Mark pure synchronous helpers or static properties with `[SwiftExport(NoThrow = true)]` to emit non-throwing Swift functions and `{ get set }` static properties usable directly inside SwiftUI `ViewBuilder` blocks without `try`.
 
 ---
 
@@ -268,14 +267,14 @@ Pass Swift closures and Swift-implemented protocols back into .NET with full Swi
 
 - **Directional codec pruning**: DotSwift analyzes transitive data flow (`ToSwift`, `FromSwift`, `Both`) for every DTO, union, and enum, pruning unused serializers/deserializers and unreferenced orphan types.
 - **Immutability by default**: Output-only (`ToSwift`) Swift DTO fields are emitted as `let`; bidirectional or input (`FromSwift`) DTO fields are emitted as `var` with a public memberwise `init`.
-- **C# language ergonomics**: Supports `in` / `ref readonly` parameters, default parameter values (mapped to Swift defaults), method overload disambiguation, and C# XML `<summary>` comments propagated as Swift DocC `///` comments.
+- **C# language ergonomics**: Supports `in` / `ref readonly` parameters, C# `required` members and `[SetsRequiredMembers]`, default parameter values (mapped to Swift defaults), method overload disambiguation, and C# XML `<summary>` comments propagated as Swift DocC `///` comments.
 
 ---
 
 ### Roslyn Incremental Caching & Fast Builds
 
 - **Pure-value incremental caching**: The Roslyn source generator strips all `Compilation`, `ISymbol`, `SyntaxNode`, and `Location` references before caching using `record` IR models and `EquatableArray<T>`. Editing method bodies or unrelated files hits Roslyn's cache directly with zero regeneration overhead.
-- **Incremental Swift file sync**: Generated Swift sources are organized into `Runtime/`, `Models/`, `Callbacks/`, `Objects/`, and `Exports/` and only rewritten when file contents actually change, preserving Xcode incremental build timestamps.
+- **Incremental Swift file sync**: Generated Swift sources are organized into `Runtime/`, `Models/`, `Protocols/`, `Objects/`, and `Static/` and only rewritten when file contents actually change, preserving Xcode incremental build timestamps.
 - **Automatic `.dSYM` bundling**: Adjacent `.dSYM` bundles produced during NativeAOT publish are automatically attached to the generated `XCFramework`.
 
 ---
@@ -327,12 +326,14 @@ Same-platform architecture slices are merged automatically with `lipo`, adjacent
 | Code | Description |
 | --- | --- |
 | `DSW001` | Exported signature or DTO member uses an unsupported .NET type. |
-| `DSW002` | Type, method, or event marked with `[SwiftExport]` is not `public static`. |
-| `DSW003` | Input DTO or union variant flowing from Swift to .NET cannot be constructed in C# (requires a matching public constructor or parameterless constructor with settable members). |
+| `DSW002` | Type, method, property, or event marked with `[SwiftExport]` is not `public static`. |
+| `DSW003` | Input DTO or union variant flowing from Swift to .NET cannot be constructed in C# (requires a matching public constructor or parameterless constructor with settable/required members, or `[SetsRequiredMembers]`). |
 | `DSW004` | Multiple exported .NET types map to the same Swift type name (use `Name = "..."` to disambiguate). |
 | `DSW005` | Parameter uses an unsupported `ref` or `out` modifier (only by-value and `in` parameters are supported). |
 | `DSW006` | Invalid `[SwiftUnion]` / `[JsonDerivedType]` definition (invalid base type, empty variants, or abstract/unrelated variant). |
 | `DSW007` | Invalid `[SwiftProtocol]` reverse-interface definition (non-interface target, conflict with `[SwiftObject]`, or unsupported interface member). |
+| `DSW008` | Invalid `[SwiftObject]` definition (parameterless at assembly scope, or targeting a value type, static class, or open generic type). |
+| `DSW009` | Invalid `[SwiftStatic]` definition (parameterless at assembly scope, or targeting an interface or open generic type). |
 | `DSW100` | NativeAOT is not enabled on the Bridge project (missing `<PublishAot>true</PublishAot>` in `.csproj`). |
 | `DSW101` | `Microsoft.DotNet.ILCompiler` targets were not imported during restore (ensure `<PublishAot>true</PublishAot>` is set in `.csproj` and run `dotnet restore`). |
 
