@@ -119,7 +119,7 @@ public sealed class CallbackAndReverseInterfaceTests
         var swiftFiles = SwiftCodeGenerator.GenerateSwiftFiles("CSyncCbMod", manifest);
         Assert.True(swiftFiles.ContainsKey("Runtime/DotSwiftCallback.swift"));
 
-        string apiSwift = swiftFiles["Exports/DelegateApi.swift"];
+        string apiSwift = swiftFiles["Static/DelegateApi.swift"];
         Assert.Contains("onDone: @escaping @Sendable () throws -> Void", apiSwift);
         Assert.Contains("onProgress: @escaping @Sendable (Int32, ProgressSnapshot) throws -> Void", apiSwift);
         Assert.Contains("decide: @escaping @Sendable (ProgressSnapshot) throws -> FilterDecision", apiSwift);
@@ -240,7 +240,7 @@ public sealed class CallbackAndReverseInterfaceTests
 
         var manifest = GeneratorTestHarness.ParseManifest(manifestCs);
         var swiftFiles = SwiftCodeGenerator.GenerateSwiftFiles("CAsyncCbMod", manifest);
-        string apiSwift = swiftFiles["Exports/AsyncDelegateApi.swift"];
+        string apiSwift = swiftFiles["Static/AsyncDelegateApi.swift"];
 
         Assert.Contains("work: @escaping @Sendable () async throws -> Void", apiSwift);
         Assert.Contains("provider: @escaping @Sendable (TokenRequest) async throws -> TokenResult", apiSwift);
@@ -419,18 +419,18 @@ public sealed class CallbackAndReverseInterfaceTests
         Assert.Contains(authCb.Methods, m => m.SwiftName == "log" && m.IsInherited);
 
         var swiftFiles = SwiftCodeGenerator.GenerateSwiftFiles("CReverseMod", manifest);
-        Assert.True(swiftFiles.ContainsKey("Callbacks/Logger.swift"));
-        Assert.True(swiftFiles.ContainsKey("Callbacks/AuthProvider.swift"));
-        Assert.True(swiftFiles.ContainsKey("Callbacks/AsyncWorker.swift"));
+        Assert.True(swiftFiles.ContainsKey("Protocols/Logger.swift"));
+        Assert.True(swiftFiles.ContainsKey("Protocols/AuthProvider.swift"));
+        Assert.True(swiftFiles.ContainsKey("Protocols/AsyncWorker.swift"));
 
-        string loggerSwift = swiftFiles["Callbacks/Logger.swift"];
+        string loggerSwift = swiftFiles["Protocols/Logger.swift"];
         Assert.Contains("public protocol Logger: Sendable", loggerSwift);
         Assert.Contains("var coreTag: String { get throws }", loggerSwift);
         Assert.Contains("var prefix: String { get throws }", loggerSwift);
         Assert.Contains("func setPrefix(_ value: String) throws", loggerSwift);
         Assert.Contains("func dispose() throws", loggerSwift);
 
-        string authSwift = swiftFiles["Callbacks/AuthProvider.swift"];
+        string authSwift = swiftFiles["Protocols/AuthProvider.swift"];
         Assert.Contains("public protocol AuthProvider: Logger", authSwift);
         Assert.DoesNotContain("    func dispose() throws\n}", authSwift);
         Assert.Contains("func setWriteOnlySecret(_ value: String) throws", authSwift);

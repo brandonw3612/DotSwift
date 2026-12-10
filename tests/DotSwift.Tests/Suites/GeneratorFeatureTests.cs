@@ -85,7 +85,7 @@ public sealed class GeneratorFeatureTests
         Assert.Contains("_dotSwiftRead", trackSwift);
         Assert.DoesNotContain("_dotSwiftWrite", trackSwift);
 
-        string tracksApiSwift = swiftFiles["Exports/Tracks.swift"];
+        string tracksApiSwift = swiftFiles["Static/Tracks.swift"];
         Assert.Contains("public static func computeScore(baseScore: Int32, bonus: Int32 = 10) -> Int32", tracksApiSwift);
         Assert.Contains("public static func streamTracks(query: String = \"\") -> DotSwiftAsyncStream<Track>", tracksApiSwift);
         Assert.Contains("flags: BigFlags = .none", tracksApiSwift);
@@ -157,7 +157,7 @@ public sealed class GeneratorFeatureTests
         string wrapperSwift = swiftFiles["Models/HandleWrapper.swift"];
         Assert.Contains("func _dotSwiftWrite(to writer: inout DotSwiftWireWriter) throws {", wrapperSwift);
 
-        string apiSwift = swiftFiles["Exports/CatchApi.swift"];
+        string apiSwift = swiftFiles["Static/CatchApi.swift"];
         int formatDecStart = apiSwift.IndexOf("public static func formatDecimal", StringComparison.Ordinal);
         int formatPayStart = apiSwift.IndexOf("public static func formatPayload", StringComparison.Ordinal);
         int inspectStart = apiSwift.IndexOf("public static func inspectWrapper", StringComparison.Ordinal);
@@ -214,7 +214,7 @@ public sealed class GeneratorFeatureTests
         Assert.Equal("\"src/*/foo\"", method.Parameters.Single().DefaultValue);
 
         var swiftFiles = SwiftCodeGenerator.GenerateSwiftFiles("CGlobMod", manifest);
-        string swift = swiftFiles["Exports/GlobApi.swift"];
+        string swift = swiftFiles["Static/GlobApi.swift"];
         Assert.Contains("/// Checks paths matching src/*/bar/*.cs (not a C# comment end */).", swift);
         Assert.Contains("pattern: String = \"src/*/foo\"", swift);
 
@@ -279,7 +279,7 @@ public sealed class GeneratorFeatureTests
         Assert.Contains(manifest.StreamReleaseEntryPoint, header);
 
         var swiftFiles = SwiftCodeGenerator.GenerateSwiftFiles("CInfiniteMod", manifest);
-        string apiSwift = swiftFiles["Exports/InfiniteApi.swift"];
+        string apiSwift = swiftFiles["Static/InfiniteApi.swift"];
         Assert.Contains("-> DotSwiftAsyncStream<Int32>", apiSwift);
         Assert.Contains("_DotSwiftStreamStorage<Int32>", apiSwift);
 
@@ -471,7 +471,7 @@ public sealed class GeneratorFeatureTests
         Assert.Contains("case unknown\n", existingUnknownSwift);
         Assert.Contains("case unknownValue(Int32)", existingUnknownSwift);
 
-        string apiSwift = swiftFiles["Exports/EnumApi.swift"];
+        string apiSwift = swiftFiles["Static/EnumApi.swift"];
         Assert.Contains("access: FileAccess = FileAccess(rawValue: 5)", apiSwift);
         Assert.Contains("flags: NoZeroFlags = []", apiSwift);
         Assert.Contains("state: JobState = JobState(rawValue: 0)", apiSwift);
@@ -677,7 +677,7 @@ public sealed class GeneratorFeatureTests
         Assert.Contains($"{pfx}_buffer {pfx}_item_get_label(void* self, {pfx}_buffer* out_error);", header);
 
         var swiftFiles = SwiftCodeGenerator.GenerateSwiftFiles("CStrictDemoMod", manifest);
-        string apiSwift = swiftFiles["Exports/StrictApi.swift"];
+        string apiSwift = swiftFiles["Static/StrictApi.swift"];
         Assert.Contains("_dotSwiftWithUtf8Bytes(input)", apiSwift);
         Assert.Contains("throw DotSwiftError(typeName: \"System.NullReferenceException\", message: \"Returned null handle for Item.\")", apiSwift);
         Assert.DoesNotContain("fatalError(\"Returned null handle for Item.\")", apiSwift);

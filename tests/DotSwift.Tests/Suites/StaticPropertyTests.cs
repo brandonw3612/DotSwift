@@ -175,13 +175,13 @@ public sealed class StaticPropertyTests
         Assert.Contains(engineObj.StaticProperties, p => p.Name == "engineLabel" && p.NoThrow);
         Assert.Contains(engineObj.StaticProperties, p => p.Name == "defaultInstance" && p.NoThrow);
 
-        // No duplicate Exports/AudioEngine.swift generated despite [SwiftExport] on AudioEngine static properties
+        // No duplicate Static/AudioEngine.swift generated despite [SwiftExport] on AudioEngine static properties
         var swiftFiles = SwiftCodeGenerator.GenerateSwiftFiles("CTestMod", manifest);
-        Assert.False(swiftFiles.ContainsKey("Exports/AudioEngine.swift"));
+        Assert.False(swiftFiles.ContainsKey("Static/AudioEngine.swift"));
         Assert.True(swiftFiles.ContainsKey("Objects/AudioEngine.swift"));
-        Assert.True(swiftFiles.ContainsKey("Exports/Settings.swift"));
-        Assert.True(swiftFiles.ContainsKey("Exports/DirectConfig.swift"));
-        Assert.True(swiftFiles.ContainsKey("Exports/StandaloneHolder.swift"));
+        Assert.True(swiftFiles.ContainsKey("Static/Settings.swift"));
+        Assert.True(swiftFiles.ContainsKey("Static/DirectConfig.swift"));
+        Assert.True(swiftFiles.ContainsKey("Static/StandaloneHolder.swift"));
 
         string engineSwift = swiftFiles["Objects/AudioEngine.swift"];
         Assert.Contains("public static var shared: AudioEngine {", engineSwift);
@@ -201,14 +201,14 @@ public sealed class StaticPropertyTests
         Assert.Contains("public static var defaultInstance: AudioEngine {\n        get {", engineSwift);
         Assert.Contains("public static func setDefaultInstance(_ value: AudioEngine) throws {", engineSwift);
 
-        string settingsSwift = swiftFiles["Exports/Settings.swift"];
+        string settingsSwift = swiftFiles["Static/Settings.swift"];
         Assert.Contains("public enum Settings {", settingsSwift);
         Assert.Contains("public static var level: LogLevel {", settingsSwift);
         Assert.Contains("public static func setLevel(_ value: LogLevel) throws {", settingsSwift);
         Assert.Contains("public static var telemetryEnabled: Bool {", settingsSwift);
         Assert.Contains("        set {", settingsSwift);
 
-        string directSwift = swiftFiles["Exports/DirectConfig.swift"];
+        string directSwift = swiftFiles["Static/DirectConfig.swift"];
         Assert.Contains("public static var maxRetries: Int32 {\n        get {", directSwift);
         Assert.Contains("public static var version: String {\n        get {", directSwift);
 

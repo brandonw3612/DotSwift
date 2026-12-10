@@ -4,7 +4,7 @@ using DotSwift.Tool.Models;
 namespace DotSwift.Tool.Generators.Swift;
 
 /// <summary>
-/// Emits Swift code for <c>[SwiftProtocol]</c> reverse interfaces (<c>Callbacks/&lt;Name&gt;.swift</c>)
+/// Emits Swift code for <c>[SwiftProtocol]</c> reverse interfaces (<c>Protocols/&lt;Name&gt;.swift</c>)
 /// and inline closure boxing helpers for synchronous and asynchronous .NET delegates.
 /// </summary>
 internal static class SwiftCallbackEmitter

@@ -51,7 +51,7 @@ public sealed class StatefulObjectAndPolymorphismTests
         var manifest = GeneratorTestHarness.ParseManifest(manifestCs);
         var swiftFiles = SwiftCodeGenerator.GenerateSwiftFiles("CTestMod", manifest);
         Assert.True(swiftFiles.ContainsKey("Objects/CounterSession.swift"));
-        Assert.True(swiftFiles.ContainsKey("Exports/Math.swift"));
+        Assert.True(swiftFiles.ContainsKey("Static/Math.swift"));
 
         string objectSwift = swiftFiles["Objects/CounterSession.swift"];
         Assert.Contains("public final class CounterSession: @unchecked Sendable, DotSwiftDisposable", objectSwift);
@@ -202,7 +202,7 @@ public sealed class StatefulObjectAndPolymorphismTests
         var swiftFiles = SwiftCodeGenerator.GenerateSwiftFiles("CPolyMod", manifest);
         Assert.True(swiftFiles.ContainsKey("Runtime/DotSwiftObject.swift"));
 
-        string playableSwift = swiftFiles["Objects/Playable.swift"];
+        string playableSwift = swiftFiles["Protocols/Playable.swift"];
         Assert.Contains("public protocol Playable: AnyObject, Sendable, DotSwiftDisposable", playableSwift);
         Assert.Contains("/// - Important: Swift `deinit` only frees the .NET GC handle and does not automatically call `dispose()`.", playableSwift);
         Assert.Contains("func play(song: String, repeatCount: Int32) throws -> String", playableSwift);
@@ -210,7 +210,7 @@ public sealed class StatefulObjectAndPolymorphismTests
         Assert.Contains("func dispose() throws", playableSwift);
         Assert.Contains("case 1: return GuideDog(_dotSwiftHandle: ptr)", playableSwift);
 
-        string superSwift = swiftFiles["Objects/SuperPlayable.swift"];
+        string superSwift = swiftFiles["Protocols/SuperPlayable.swift"];
         Assert.Contains("public protocol SuperPlayable: Playable", superSwift);
         Assert.DoesNotContain("DotSwiftDisposable", superSwift);
         Assert.Contains("/// - Important: Swift `deinit` only frees the .NET GC handle and does not automatically call `dispose()`.", superSwift);
@@ -236,7 +236,7 @@ public sealed class StatefulObjectAndPolymorphismTests
         Assert.Contains("public override init(name: String) throws", guideSwift);
         Assert.DoesNotContain("public func dispose() throws", guideSwift);
 
-        string zooSwift = swiftFiles["Exports/ZooApi.swift"];
+        string zooSwift = swiftFiles["Static/ZooApi.swift"];
         Assert.Contains("public static func findPlayable(exists: Bool) throws -> (any Playable)?", zooSwift);
         Assert.Contains("public static func usePlayable(p: any Playable) throws -> String", zooSwift);
 

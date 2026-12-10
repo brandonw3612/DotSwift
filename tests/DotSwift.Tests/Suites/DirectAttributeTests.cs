@@ -104,6 +104,10 @@ public sealed class DirectAttributeTests
         Assert.Contains(manifest.Methods, m => m.TypeName == "RecordUtilities" && m.SwiftMethodName == "greet");
 
         var swiftFiles = SwiftCodeGenerator.GenerateSwiftFiles("CDirectAttr", manifest);
+        Assert.True(swiftFiles.ContainsKey("Protocols/TrackStore.swift"));
+        Assert.False(swiftFiles.ContainsKey("Objects/TrackStore.swift"));
+        Assert.True(swiftFiles.ContainsKey("Objects/LocalStore.swift"));
+        Assert.True(swiftFiles.ContainsKey("Static/MathStatic.swift"));
         string consumerSwift = """
             import Foundation
 

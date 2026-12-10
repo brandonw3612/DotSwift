@@ -4,8 +4,9 @@ using DotSwift.Tool.Models;
 namespace DotSwift.Tool.Generators.Swift;
 
 /// <summary>
-/// Emits Swift stateful object types under <c>Objects/</c>: <c>protocol</c>s with default extensions and opaque
-/// proxy classes for C# interfaces, as well as <c>class</c>/<c>final class</c> hierarchies with thread-safe
+/// Emits Swift stateful object types: <c>protocol</c>s with default extensions and opaque
+/// proxy classes for C# interfaces under <c>Protocols/</c>, as well as <c>class</c>/<c>final class</c> hierarchies
+/// under <c>Objects/</c> with thread-safe
 /// <c>GCHandle</c> management, <c>deinit</c> handle release, explicit <c>dispose()</c> / <c>DotSwiftDisposable</c>,
 /// and runtime subtype dispatch helpers.
 /// </summary>

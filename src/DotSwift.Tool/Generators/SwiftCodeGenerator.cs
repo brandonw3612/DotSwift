@@ -17,9 +17,9 @@ public static class SwiftCodeGenerator
     /// <list type="bullet">
     ///   <item><c>Runtime/DotSwiftWire.swift</c>, <c>Runtime/DotSwiftError.swift</c>, <c>Runtime/DotSwiftObject.swift</c>, <c>Runtime/DotSwiftAsync.swift</c>, <c>Runtime/DotSwiftCallback.swift</c></item>
     ///   <item><c>Models/&lt;EnumDtoOrUnionName&gt;.swift</c></item>
-    ///   <item><c>Callbacks/&lt;ProtocolName&gt;.swift</c></item>
-    ///   <item><c>Objects/&lt;ObjectName&gt;.swift</c></item>
-    ///   <item><c>Exports/&lt;TypeName&gt;.swift</c></item>
+    ///   <item><c>Protocols/&lt;ProtocolName&gt;.swift</c> (both <c>[SwiftProtocol]</c> reverse interfaces and <c>[SwiftObject]</c> interfaces)</item>
+    ///   <item><c>Objects/&lt;ObjectName&gt;.swift</c> (<c>[SwiftObject]</c> classes and abstract classes)</item>
+    ///   <item><c>Static/&lt;TypeName&gt;.swift</c> (<c>[SwiftStatic]</c> and <c>[SwiftExport]</c> enum namespaces)</item>
     /// </list>
     /// </summary>
     /// <param name="cModuleName">The C umbrella module name imported by files invoking C ABI symbols (e.g., <c>CSampleBridge</c>).</param>
@@ -81,25 +81,26 @@ public static class SwiftCodeGenerator
             files[$"Models/{SwiftFormatting.SanitizeFileName(union.Name)}.swift"] = sb.ToString();
         }
 
-        // 3b. Exported [SwiftProtocol] Reverse Interfaces under Callbacks/
+        // 3b. Exported [SwiftProtocol] Reverse Interfaces under Protocols/
         foreach (var callbackInterface in manifest.CallbackInterfaces)
         {
             int tempId = 0;
             var sb = CreateFileBuilder(cModuleName);
             SwiftCallbackEmitter.EmitCallbackInterface(sb, manifest, callbackInterface, catalog, ref tempId);
-            files[$"Callbacks/{SwiftFormatting.SanitizeFileName(callbackInterface.Name)}.swift"] = sb.ToString();
+            files[$"Protocols/{SwiftFormatting.SanitizeFileName(callbackInterface.Name)}.swift"] = sb.ToString();
         }
 
-        // 4. Exported Stateful Objects & Protocols under Objects/
+        // 4. Exported Stateful Objects (under Objects/) & Object Interfaces (under Protocols/)
         foreach (var exportedObject in manifest.Objects)
         {
             int tempId = 0;
             var sb = CreateFileBuilder(cModuleName);
             SwiftObjectEmitter.EmitObject(sb, manifest, exportedObject, catalog, ref tempId);
-            files[$"Objects/{SwiftFormatting.SanitizeFileName(exportedObject.Name)}.swift"] = sb.ToString();
+            string folder = exportedObject.IsInterface ? "Protocols" : "Objects";
+            files[$"{folder}/{SwiftFormatting.SanitizeFileName(exportedObject.Name)}.swift"] = sb.ToString();
         }
 
-        // 5. Exported static API namespaces under Exports/
+        // 5. Exported static API namespaces under Static/
         var methodsByType = manifest.Methods
             .GroupBy(method => method.TypeName, StringComparer.Ordinal)
             .ToDictionary(group => group.Key, group => group.ToList(), StringComparer.Ordinal);
@@ -152,7 +153,7 @@ public static class SwiftCodeGenerator
             }
 
             sb.AppendLine("}");
-            files[$"Exports/{SwiftFormatting.SanitizeFileName(typeName)}.swift"] = sb.ToString();
+            files[$"Static/{SwiftFormatting.SanitizeFileName(typeName)}.swift"] = sb.ToString();
         }
 
         return files;

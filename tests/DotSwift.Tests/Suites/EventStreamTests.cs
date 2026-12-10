@@ -148,9 +148,9 @@ public sealed class EventStreamTests
 
         var swiftFiles = SwiftCodeGenerator.GenerateSwiftFiles("CEventDemo", manifest);
         Assert.True(swiftFiles.ContainsKey("Runtime/DotSwiftAsync.swift"));
-        Assert.True(swiftFiles.ContainsKey("Exports/NetworkMonitor.swift"));
-        Assert.True(swiftFiles.ContainsKey("Exports/DirectEvents.swift"));
-        Assert.True(swiftFiles.ContainsKey("Exports/StandaloneEventHolder.swift"));
+        Assert.True(swiftFiles.ContainsKey("Static/NetworkMonitor.swift"));
+        Assert.True(swiftFiles.ContainsKey("Static/DirectEvents.swift"));
+        Assert.True(swiftFiles.ContainsKey("Static/StandaloneEventHolder.swift"));
 
         string progressDtoSwift = swiftFiles["Models/ProgressEventArgs.swift"];
         Assert.Contains("public let fileId: String", progressDtoSwift);
@@ -165,7 +165,7 @@ public sealed class EventStreamTests
         Assert.Contains("public func speedSampled(bufferingPolicy: AsyncThrowingStream<(bytesPerSecond: Int64, remaining: TimeInterval), Error>.Continuation.BufferingPolicy = .unbounded) -> AsyncThrowingStream<(bytesPerSecond: Int64, remaining: TimeInterval), Error>", downloadSwift);
         Assert.Contains("public static func globalToggleChanged(bufferingPolicy: AsyncThrowingStream<Bool, Error>.Continuation.BufferingPolicy = .unbounded) -> AsyncThrowingStream<Bool, Error>", downloadSwift);
 
-        string notifierSwift = swiftFiles["Objects/Notifier.swift"];
+        string notifierSwift = swiftFiles["Protocols/Notifier.swift"];
         Assert.Contains("func pinged(bufferingPolicy: AsyncThrowingStream<Int32, Error>.Continuation.BufferingPolicy) -> AsyncThrowingStream<Int32, Error>", notifierSwift);
         Assert.Contains("func pinged() -> AsyncThrowingStream<Int32, Error>", notifierSwift);
 
