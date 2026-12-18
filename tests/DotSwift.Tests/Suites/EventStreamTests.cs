@@ -161,6 +161,9 @@ public sealed class EventStreamTests
         Assert.Contains("/// Fired whenever download progress changes.", downloadSwift);
         Assert.Contains("public func progressChanged(bufferingPolicy: AsyncThrowingStream<ProgressEventArgs, Error>.Continuation.BufferingPolicy = .unbounded) -> AsyncThrowingStream<ProgressEventArgs, Error>", downloadSwift);
         Assert.Contains("public func heartbeat(bufferingPolicy: AsyncThrowingStream<Void, Error>.Continuation.BufferingPolicy = .unbounded) -> AsyncThrowingStream<Void, Error>", downloadSwift);
+        Assert.Matches(
+            @"let __cb: \w+_async_callback = \{ rawCtx, status, buf in\r?\n(\s*)_dotSwiftAutoreleasepool \{ \(\) -> Void in\r?\n\1    defer \{",
+            downloadSwift);
         Assert.Contains("public func pairEmitted(bufferingPolicy: AsyncThrowingStream<(Int32, String), Error>.Continuation.BufferingPolicy = .unbounded) -> AsyncThrowingStream<(Int32, String), Error>", downloadSwift);
         Assert.Contains("public func speedSampled(bufferingPolicy: AsyncThrowingStream<(bytesPerSecond: Int64, remaining: TimeInterval), Error>.Continuation.BufferingPolicy = .unbounded) -> AsyncThrowingStream<(bytesPerSecond: Int64, remaining: TimeInterval), Error>", downloadSwift);
         Assert.Contains("public static func globalToggleChanged(bufferingPolicy: AsyncThrowingStream<Bool, Error>.Continuation.BufferingPolicy = .unbounded) -> AsyncThrowingStream<Bool, Error>", downloadSwift);

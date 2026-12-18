@@ -125,6 +125,15 @@ public sealed class CallbackAndReverseInterfaceTests
         Assert.Contains("decide: @escaping @Sendable (ProgressSnapshot) throws -> FilterDecision", apiSwift);
         Assert.Contains("transform: (@Sendable (Int32) throws -> Int32)? = nil", apiSwift);
 
+        // Every C -> Swift trampoline drains its own autorelease pool (.NET threads have none).
+        Assert.Contains("internal func _dotSwiftAutoreleasepool<R>", swiftFiles["Runtime/DotSwiftWire.swift"]);
+        Assert.Matches(
+            @"invoke: \{ rawCtx, argsData, argsLen, resultCtx, resultFn, outStatus, outError in\r?\n(\s*)_dotSwiftAutoreleasepool \{ \(\) -> Void in\r?\n\1    guard let rawCtx",
+            apiSwift);
+        Assert.Matches(
+            @"release: \{ rawCtx in\r?\n(\s*)_dotSwiftAutoreleasepool \{ \(\) -> Void in\r?\n\1    guard let rawCtx",
+            apiSwift);
+
         string snapshotSwift = swiftFiles["Models/ProgressSnapshot.swift"];
         Assert.Contains("public let percent: Int32", snapshotSwift);
         Assert.DoesNotContain("_dotSwiftWrite", snapshotSwift);
@@ -247,6 +256,10 @@ public sealed class CallbackAndReverseInterfaceTests
         Assert.Contains("transform: @escaping @Sendable (String) async throws -> String", apiSwift);
         Assert.Contains("loader: @escaping @Sendable (String) async throws -> [String]", apiSwift);
         Assert.Contains("compute: (@Sendable (Int32) async throws -> Int32)? = nil", apiSwift);
+        Assert.Matches(
+            @"invoke: \{ rawCtx, argsData, argsLen, completionCtx, completeFn in\r?\n(\s*)return _dotSwiftAutoreleasepool \{ \(\) -> UnsafeMutableRawPointer\? in\r?\n\1    guard let rawCtx",
+            apiSwift);
+        Assert.Contains("_dotSwiftAutoreleasepool {", swiftFiles["Runtime/DotSwiftCallback.swift"]);
 
         GeneratorTestHarness.AssertSwiftTypeCheck(
             "CAsyncCbMod",
@@ -436,6 +449,15 @@ public sealed class CallbackAndReverseInterfaceTests
         Assert.Contains("func setWriteOnlySecret(_ value: String) throws", authSwift);
         Assert.Contains("func getToken(scope: String) async throws -> TokenInfo", authSwift);
         Assert.Contains("func refresh() async throws", authSwift);
+        Assert.Matches(
+            @"invoke_sync: \{ rawCtx, methodId, argsData, argsLen, resultCtx, resultFn, outStatus, outError in\r?\n(\s*)_dotSwiftAutoreleasepool \{ \(\) -> Void in\r?\n\1    guard let rawCtx",
+            authSwift);
+        Assert.Matches(
+            @"invoke_async: \{ rawCtx, methodId, argsData, argsLen, completionCtx, completeFn in\r?\n(\s*)return _dotSwiftAutoreleasepool \{ \(\) -> UnsafeMutableRawPointer\? in\r?\n\1    guard let rawCtx",
+            authSwift);
+        Assert.Matches(
+            @"release: \{ rawCtx in\r?\n(\s*)_dotSwiftAutoreleasepool \{ \(\) -> Void in\r?\n\1    guard let rawCtx",
+            authSwift);
 
         GeneratorTestHarness.AssertSwiftTypeCheck(
             "CReverseMod",

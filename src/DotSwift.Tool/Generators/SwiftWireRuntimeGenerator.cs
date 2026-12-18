@@ -284,6 +284,19 @@ public static class SwiftWireRuntimeGenerator
                 try body(buffer.baseAddress, Int32(buffer.count))
             }
         }
+
+        /// Runs `body` inside an Objective-C autorelease pool on Apple platforms.
+        /// Every `@convention(c)` trampoline that .NET calls back into is wrapped in this pool, because
+        /// .NET threads (NativeAOT turns off `System.Threading.Thread.EnableAutoreleasePool` by default) never drain one,
+        /// so objects autoreleased there would otherwise stay alive until the thread exits.
+        @inline(__always)
+        internal func _dotSwiftAutoreleasepool<R>(_ body: () throws -> R) rethrows -> R {
+            #if canImport(ObjectiveC)
+            return try autoreleasepool(invoking: body)
+            #else
+            return try body()
+            #endif
+        }
         """;
 
     /// <summary>
@@ -1064,13 +1077,17 @@ public static class SwiftWireRuntimeGenerator
         }
 
         internal func _dotSwiftCancelTask(_ rawPtr: UnsafeMutableRawPointer?) {
-            guard let rawPtr = rawPtr else { return }
-            Unmanaged<_DotSwiftTaskBox>.fromOpaque(rawPtr).takeUnretainedValue().cancel()
+            _dotSwiftAutoreleasepool {
+                guard let rawPtr = rawPtr else { return }
+                Unmanaged<_DotSwiftTaskBox>.fromOpaque(rawPtr).takeUnretainedValue().cancel()
+            }
         }
 
         internal func _dotSwiftReleaseTask(_ rawPtr: UnsafeMutableRawPointer?) {
-            guard let rawPtr = rawPtr else { return }
-            Unmanaged<_DotSwiftTaskBox>.fromOpaque(rawPtr).release()
+            _dotSwiftAutoreleasepool {
+                guard let rawPtr = rawPtr else { return }
+                Unmanaged<_DotSwiftTaskBox>.fromOpaque(rawPtr).release()
+            }
         }
 
         internal func _dotSwiftDeliverSyncResult(

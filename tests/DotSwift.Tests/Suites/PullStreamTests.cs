@@ -225,6 +225,9 @@ public sealed class PullStreamTests
         var swiftFiles = SwiftCodeGenerator.GenerateSwiftFiles("CPullMod", manifest);
         var method = Assert.Single(manifest.Methods);
         string pfx = manifest.SymbolPrefix;
+        Assert.Contains(swiftFiles.Values, file => System.Text.RegularExpressions.Regex.IsMatch(
+            file,
+            @"let __cb: \w+_async_callback = \{ rawCtx, status, buf in\r?\n(\s*)_dotSwiftAutoreleasepool \{ \(\) -> Void in\r?\n\1    defer \{"));
 
         // 1. Verify Swift 6 strict concurrency + actor isolation compiles cleanly (Requirement #3)
         if (OperatingSystem.IsMacOS() && File.Exists("/usr/bin/swiftc"))

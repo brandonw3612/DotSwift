@@ -522,10 +522,12 @@ internal static class SwiftMethodEmitter
         sb.AppendLine($"                createEnumerator: {{ {createEnumEp}($0) }},");
         sb.AppendLine("                moveNext: { __enumHandle, __reqCtx in");
         sb.AppendLine($"                    let __cb: {asyncCallbackType} = {{ rawCtx, status, buf in");
-        sb.AppendLine($"                        defer {{ {manifest.FreeBufferEntryPoint}(buf) }}");
-        sb.AppendLine("                        guard let rawCtx = rawCtx else { return }");
-        sb.AppendLine($"                        let req = Unmanaged<_DotSwiftPullRequest<{elementSwiftType}>>.fromOpaque(rawCtx).takeRetainedValue()");
-        sb.AppendLine("                        req.complete(status: status, data: buf.data, length: buf.length)");
+        var cbBody = new StringBuilder();
+        cbBody.AppendLine($"                        defer {{ {manifest.FreeBufferEntryPoint}(buf) }}");
+        cbBody.AppendLine("                        guard let rawCtx = rawCtx else { return }");
+        cbBody.AppendLine($"                        let req = Unmanaged<_DotSwiftPullRequest<{elementSwiftType}>>.fromOpaque(rawCtx).takeRetainedValue()");
+        cbBody.AppendLine("                        req.complete(status: status, data: buf.data, length: buf.length)");
+        SwiftFormatting.AppendAutoreleasepoolWrapped(sb, cbBody, "                        ");
         sb.AppendLine("                    }");
         sb.AppendLine($"                    {moveNextEp}(__enumHandle, __reqCtx, __cb)");
         sb.AppendLine("                },");
@@ -633,15 +635,17 @@ internal static class SwiftMethodEmitter
 
         sb.AppendLine($"{baseIndent}let __ctx = Unmanaged.passRetained(__box).toOpaque()");
         sb.AppendLine($"{baseIndent}let __cb: {asyncCallbackType} = {{ rawCtx, status, buf in");
-        sb.AppendLine($"{baseIndent}    defer {{ {manifest.FreeBufferEntryPoint}(buf) }}");
-        sb.AppendLine($"{baseIndent}    guard let rawCtx = rawCtx else {{ return }}");
-        sb.AppendLine($"{baseIndent}    if status == 0 {{");
-        sb.AppendLine($"{baseIndent}        let box = Unmanaged<_DotSwiftStreamBox<{elementSwiftType}>>.fromOpaque(rawCtx).takeUnretainedValue()");
-        sb.AppendLine($"{baseIndent}        box.onItem(data: buf.data, length: buf.length)");
-        sb.AppendLine($"{baseIndent}    }} else {{");
-        sb.AppendLine($"{baseIndent}        let box = Unmanaged<_DotSwiftStreamBox<{elementSwiftType}>>.fromOpaque(rawCtx).takeRetainedValue()");
-        sb.AppendLine($"{baseIndent}        box.onFinish(status: status, data: buf.data, length: buf.length)");
-        sb.AppendLine($"{baseIndent}    }}");
+        var cbBody = new StringBuilder();
+        cbBody.AppendLine($"{baseIndent}    defer {{ {manifest.FreeBufferEntryPoint}(buf) }}");
+        cbBody.AppendLine($"{baseIndent}    guard let rawCtx = rawCtx else {{ return }}");
+        cbBody.AppendLine($"{baseIndent}    if status == 0 {{");
+        cbBody.AppendLine($"{baseIndent}        let box = Unmanaged<_DotSwiftStreamBox<{elementSwiftType}>>.fromOpaque(rawCtx).takeUnretainedValue()");
+        cbBody.AppendLine($"{baseIndent}        box.onItem(data: buf.data, length: buf.length)");
+        cbBody.AppendLine($"{baseIndent}    }} else {{");
+        cbBody.AppendLine($"{baseIndent}        let box = Unmanaged<_DotSwiftStreamBox<{elementSwiftType}>>.fromOpaque(rawCtx).takeRetainedValue()");
+        cbBody.AppendLine($"{baseIndent}        box.onFinish(status: status, data: buf.data, length: buf.length)");
+        cbBody.AppendLine($"{baseIndent}    }}");
+        SwiftFormatting.AppendAutoreleasepoolWrapped(sb, cbBody, baseIndent + "    ");
         sb.AppendLine($"{baseIndent}}}");
 
         var callArgs = new List<string>();
@@ -761,10 +765,12 @@ internal static class SwiftMethodEmitter
 
         sb.AppendLine($"{bodyIndent}let __ctx = Unmanaged.passRetained(__box).toOpaque()");
         sb.AppendLine($"{bodyIndent}let __cb: {asyncCallbackType} = {{ rawCtx, status, buf in");
-        sb.AppendLine($"{bodyIndent}    defer {{ {manifest.FreeBufferEntryPoint}(buf) }}");
-        sb.AppendLine($"{bodyIndent}    guard let rawCtx = rawCtx else {{ return }}");
-        sb.AppendLine($"{bodyIndent}    let box = Unmanaged<_DotSwiftAsyncBox<{swiftReturnType}>>.fromOpaque(rawCtx).takeRetainedValue()");
-        sb.AppendLine($"{bodyIndent}    box.complete(status: status, data: buf.data, length: buf.length)");
+        var cbBody = new StringBuilder();
+        cbBody.AppendLine($"{bodyIndent}    defer {{ {manifest.FreeBufferEntryPoint}(buf) }}");
+        cbBody.AppendLine($"{bodyIndent}    guard let rawCtx = rawCtx else {{ return }}");
+        cbBody.AppendLine($"{bodyIndent}    let box = Unmanaged<_DotSwiftAsyncBox<{swiftReturnType}>>.fromOpaque(rawCtx).takeRetainedValue()");
+        cbBody.AppendLine($"{bodyIndent}    box.complete(status: status, data: buf.data, length: buf.length)");
+        SwiftFormatting.AppendAutoreleasepoolWrapped(sb, cbBody, bodyIndent + "    ");
         sb.AppendLine($"{bodyIndent}}}");
 
         var boxedCallbacks = EmitBoxCallbackParameters(sb, manifest, method.Parameters, bodyIndent, catalog, ref tempId);

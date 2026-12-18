@@ -19,6 +19,28 @@ internal static class SwiftFormatting
     };
 
     /// <summary>
+    /// Appends <paramref name="body"/> (Swift statements emitted at <paramref name="indent"/> + 4 spaces)
+    /// wrapped in <c>_dotSwiftAutoreleasepool { () -&gt; ReturnType in ... }</c> at <paramref name="indent"/>.
+    /// Used for every <c>@convention(c)</c> trampoline .NET calls back into, since .NET threads drain no autorelease pool.
+    /// </summary>
+    /// <param name="sb">The destination Swift source builder.</param>
+    /// <param name="body">The trampoline body; its <c>return</c> statements return from the pool closure.</param>
+    /// <param name="indent">Indentation of the wrapper lines.</param>
+    /// <param name="swiftReturnType">The trampoline's Swift return type; <c>Void</c> emits no leading <c>return</c>.</param>
+    public static void AppendAutoreleasepoolWrapped(StringBuilder sb, StringBuilder body, string indent, string swiftReturnType = "Void")
+    {
+        string returnPrefix = swiftReturnType == "Void" ? string.Empty : "return ";
+        sb.AppendLine($"{indent}{returnPrefix}_dotSwiftAutoreleasepool {{ () -> {swiftReturnType} in");
+        foreach (string line in body.ToString().Split('\n'))
+        {
+            string trimmed = line.TrimEnd('\r');
+            if (trimmed.Length == 0) continue;
+            sb.Append("    ").AppendLine(trimmed);
+        }
+        sb.AppendLine($"{indent}}}");
+    }
+
+    /// <summary>
     /// Wraps <paramref name="name"/> in Swift backticks if it matches a reserved Swift keyword.
     /// </summary>
     /// <param name="name">The raw Swift identifier.</param>
