@@ -8,7 +8,7 @@
     <PackageTags>swift;swiftui;nativeaot;interop;source-generator;xcframework;macos;ios;dotnet</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageIcon Condition="Exists('..\..\assets\icon.png')">icon.png</PackageIcon>
-    <PackageReleaseNotes>0.3.1: Added static property exports across [SwiftObject], [SwiftStatic], and [SwiftExport] (including NoThrow non-throwing Swift static properties). Added C# required member and [SetsRequiredMembers] support for [SwiftObject] constructors, DTOs, and polymorphic unions. Added parameterless [SwiftObject] (class/record/interface) and [SwiftStatic] (class/record/struct) direct type annotations with DSW008/DSW009 diagnostics and implicit record method filtering. Reorganized generated Swift sources into Runtime/, Models/, Protocols/, Objects/, and Static/ directories.</PackageReleaseNotes>
+    <PackageReleaseNotes>0.3.2: Reduced memory use and copying for top-level byte[]/ReadOnlyMemory&lt;byte&gt; parameters, return values, properties, and callback results, which now cross as raw bytes with returned buffers adopted by Swift Data without copying; wire buffers are presized for collections and large payloads. Fixed .NET object handle leaks when event items arrive after a stream has terminated, when serialization throws partway, and when a callback is cancelled before reaching Swift. Wrapped all C-to-Swift callback trampolines in an autorelease pool. Payloads over 2 GB now throw a clear exception. Swift bindings must be regenerated together with the .NET library.</PackageReleaseNotes>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
