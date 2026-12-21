@@ -680,6 +680,7 @@ public sealed class CallbackAndReverseInterfaceTests
         w.WriteInt32(value + 100);
         var buf = w.DetachBuffer();
         ((delegate* unmanaged[Cdecl]<nint, byte, DotSwiftBuffer, void>)completeFn)(completionCtx, 0, buf);
+        DotSwiftBuffer.Free(buf); // .NET only borrows success payloads.
         return (nint)0x1234;
     }
 

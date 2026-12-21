@@ -184,7 +184,7 @@ All complex types are marshaled across a zero-reflection, NativeAOT-safe little-
 | `long` / `ulong` | `Int64` / `UInt64` | Blittable scalar |
 | `float` / `double` | `Float` / `Double` | Blittable scalar |
 | `string` | `String` | Length-prefixed UTF-8 bridged with automatic native deallocation (preserves embedded NULs) |
-| `byte[]`, `ReadOnlyMemory<byte>` | `Data` | Length-prefixed binary payload |
+| `byte[]`, `ReadOnlyMemory<byte>` | `Data` | Raw bytes when passed or returned directly (returned buffers are adopted without copying); length-prefixed when nested |
 | `Guid` | `UUID` | 16-byte RFC 4122 big-endian wire encoding |
 | `DateTime`, `DateTimeOffset` | `Date` | UTC 100ns ticks relative to Unix epoch |
 | `TimeSpan` | `TimeInterval` | Double seconds |

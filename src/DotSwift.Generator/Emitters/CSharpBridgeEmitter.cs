@@ -726,6 +726,11 @@ internal static class CSharpBridgeEmitter
             sb.AppendLine($"            await {invocation}.ConfigureAwait(false);");
             sb.AppendLine("            __InvokeAsyncCallback(__callbackPtr, __context, 0, default);");
         }
+        else if (method.ReturnType.Kind == SwiftTypeKind.Data)
+        {
+            sb.AppendLine($"            var __result = await {invocation}.ConfigureAwait(false);");
+            sb.AppendLine("            __InvokeAsyncCallback(__callbackPtr, __context, 0, global::DotSwift.Runtime.DotSwiftRuntime.AllocBytesBuffer(__result));");
+        }
         else
         {
             sb.AppendLine($"            var __result = await {invocation}.ConfigureAwait(false);");
@@ -738,7 +743,7 @@ internal static class CSharpBridgeEmitter
         sb.AppendLine("        }");
         sb.AppendLine("    }");
 
-        if (method.ReturnType.Kind != SwiftTypeKind.Void)
+        if (method.ReturnType.Kind is not (SwiftTypeKind.Void or SwiftTypeKind.Data))
         {
             sb.AppendLine();
             EmitWireBufferSender(
@@ -1241,6 +1246,12 @@ internal static class CSharpBridgeEmitter
                     callArgs[i] = "default(global::System.Threading.CancellationToken)";
                 }
             }
+            else if (parameter.Type.Kind == SwiftTypeKind.Data)
+            {
+                string argVar = $"__arg_{i}";
+                sb.AppendLine($"{indent}{CSharpTypeFormatter.FormatManagedType(parameter.Type)} {argVar} = global::DotSwift.Runtime.DotSwiftRuntime.ReadBytes(__{parameter.Name}_data, __{parameter.Name}_len);");
+                callArgs[i] = emitIn ? $"in {argVar}" : argVar;
+            }
             else if (parameter.Type.UsesBinaryWire)
             {
                 string readerVar = $"__reader_{i}";
@@ -1343,6 +1354,12 @@ internal static class CSharpBridgeEmitter
         Dictionary<string, string> codecIdsByFullName,
         ref int tempId)
     {
+        if (returnType.Kind == SwiftTypeKind.Data)
+        {
+            sb.AppendLine($"{indent}return global::DotSwift.Runtime.DotSwiftRuntime.AllocBytesBuffer({expression});");
+            return;
+        }
+
         if (returnType.UsesBinaryWire)
         {
             sb.AppendLine($"{indent}var __result = {expression};");

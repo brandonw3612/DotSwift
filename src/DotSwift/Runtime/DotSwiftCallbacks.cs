@@ -161,6 +161,10 @@ internal sealed unsafe class DotSwiftSyncResultReceiver<T> : IDotSwiftSyncResult
 /// </summary>
 internal interface IDotSwiftAsyncCallbackState
 {
+    /// <summary>
+    /// Completes the callback. For status <c>0</c>, <paramref name="payload"/> is borrowed from Swift and valid only
+    /// during this call. For any other status it is owned by .NET and freed here.
+    /// </summary>
     void Complete(byte status, DotSwiftBuffer payload);
 }
 
@@ -328,6 +332,7 @@ internal sealed unsafe class DotSwiftAsyncCallbackState<T> : IDotSwiftAsyncCallb
             return;
         }
 
+        // Success payloads are borrowed from Swift for the duration of this call and must not be freed here.
         try
         {
             T result = _decodeResult is not null ? _decodeResult(payload) : default!;
@@ -336,10 +341,6 @@ internal sealed unsafe class DotSwiftAsyncCallbackState<T> : IDotSwiftAsyncCallb
         catch (Exception ex)
         {
             _tcs.TrySetException(ex);
-        }
-        finally
-        {
-            DotSwiftBuffer.Free(payload);
         }
     }
 
@@ -362,7 +363,7 @@ public static unsafe class DotSwiftCallbackRuntime
 {
     /// <summary>
     /// Allocates an unmanaged byte buffer of <paramref name="length"/> bytes on the .NET native heap
-    /// so Swift callbacks can copy serialized return values or errors for .NET to read and free.
+    /// so Swift callbacks can hand encoded errors to .NET, which reads and frees them.
     /// </summary>
     /// <param name="length">The number of bytes to allocate.</param>
     /// <returns>An owned <see cref="DotSwiftBuffer"/>, or an empty buffer if <paramref name="length"/> is non-positive.</returns>
@@ -835,7 +836,7 @@ public static unsafe class DotSwiftCallbackRuntime
     {
         if (completionContext == 0)
         {
-            DotSwiftBuffer.Free(payload);
+            FreeIfOwned(status, payload);
             return;
         }
 
@@ -845,10 +846,16 @@ public static unsafe class DotSwiftCallbackRuntime
 
         if (state is null)
         {
-            DotSwiftBuffer.Free(payload);
+            FreeIfOwned(status, payload);
             return;
         }
 
         state.Complete(status, payload);
+    }
+
+    /// <summary>Frees an async completion payload unless it is a success payload, which Swift still owns.</summary>
+    private static void FreeIfOwned(byte status, DotSwiftBuffer payload)
+    {
+        if (status != 0) DotSwiftBuffer.Free(payload);
     }
 }

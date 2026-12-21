@@ -60,6 +60,48 @@ public static unsafe class DotSwiftRuntime
     }
 
     /// <summary>
+    /// Copies <paramref name="value"/> into an exactly sized native <see cref="DotSwiftBuffer"/> without a length prefix.
+    /// Swift adopts the returned buffer as <c>Data</c> without copying it again, and frees it through
+    /// the generated <c>*_free_buffer</c> export when that <c>Data</c> is released.
+    /// </summary>
+    /// <param name="value">The bytes to return to Swift.</param>
+    /// <returns>An owned buffer, or a zero-length default buffer when <paramref name="value"/> is empty.</returns>
+    /// <exception cref="NullReferenceException">
+    /// Thrown when <paramref name="value"/> is <see langword="null"/>.
+    /// </exception>
+    public static DotSwiftBuffer AllocBytesBuffer(byte[] value)
+    {
+        if (value is null)
+        {
+            throw new NullReferenceException("Cannot marshal null for a non-nullable byte array.");
+        }
+
+        return AllocBytesBuffer((ReadOnlyMemory<byte>)value);
+    }
+
+    /// <inheritdoc cref="AllocBytesBuffer(byte[])"/>
+    public static DotSwiftBuffer AllocBytesBuffer(ReadOnlyMemory<byte> value)
+    {
+        if (value.IsEmpty)
+        {
+            return default;
+        }
+
+        byte* buffer = (byte*)NativeMemory.Alloc((nuint)value.Length);
+        value.Span.CopyTo(new Span<byte>(buffer, value.Length));
+        return new DotSwiftBuffer(buffer, value.Length);
+    }
+
+    /// <summary>
+    /// Copies raw bytes borrowed from Swift into a managed array.
+    /// </summary>
+    /// <param name="data">Pointer to the bytes, or <see langword="null"/> when empty.</param>
+    /// <param name="length">The number of bytes to copy.</param>
+    /// <returns>The copied bytes, or an empty array when <paramref name="length"/> is zero or negative.</returns>
+    public static byte[] ReadBytes(byte* data, int length)
+        => length <= 0 || data is null ? [] : new ReadOnlySpan<byte>(data, length).ToArray();
+
+    /// <summary>
     /// Allocates a null-terminated UTF-8 buffer on the native heap for returning strings to Swift.
     /// Swift must release the returned pointer by calling the generated <c>*_free_string</c> export.
     /// </summary>

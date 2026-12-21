@@ -103,6 +103,39 @@ internal sealed class SwiftTypeCatalog
         => TypeContainsUri(type, new HashSet<string>(StringComparer.Ordinal));
 
     /// <summary>
+    /// Gets the fewest bytes a value of <paramref name="type"/> can occupy on the wire: its exact size when fixed,
+    /// or just its length prefix, element count, or tag when variable.
+    /// </summary>
+    /// <param name="type">The type descriptor to measure.</param>
+    /// <returns>A lower bound used to reserve writer capacity for collections.</returns>
+    public int MinWireSize(TypeRefManifest type) => MinWireSize(type, new HashSet<string>(StringComparer.Ordinal));
+
+    private int MinWireSize(TypeRefManifest type, HashSet<string> visiting)
+    {
+        switch (type.Kind)
+        {
+            case "Enum":
+                return type.UnderlyingType is null ? 1 : MinWireSize(new TypeRefManifest { Kind = type.UnderlyingType }, visiting);
+            case "Dto":
+                // A DTO that directly requires itself has no finite size; any lower bound will do.
+                if (type.Name is null || !Dtos.TryGetValue(type.Name, out var dto) || !visiting.Add(type.Name)) return 0;
+                int size = dto.Fields.Sum(field => MinWireSize(field.Type, visiting));
+                visiting.Remove(type.Name);
+                return size;
+            case "Guid":
+                return 16;
+            case "Int64" or "UInt64" or "Double" or "DateTime" or "DateTimeOffset" or "TimeSpan" or "Object":
+                return 8;
+            case "Int32" or "UInt32" or "Float" or "String" or "Decimal" or "Uri" or "Data" or "List" or "Set" or "Dictionary" or "Union":
+                return 4;
+            case "Int16" or "UInt16":
+                return 2;
+            default:
+                return 1;
+        }
+    }
+
+    /// <summary>
     /// Detects whether a Swift value-type <c>enum</c> union directly embeds itself through
     /// inline struct or optional fields (requiring Swift <c>indirect enum</c> to break infinite value layout).
     /// Heap-backed containers (<c>Array</c>, <c>Set</c>, <c>Dictionary</c>) and <c>Object</c> handles break layout cycles.

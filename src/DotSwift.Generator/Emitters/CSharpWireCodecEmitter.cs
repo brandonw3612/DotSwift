@@ -27,8 +27,14 @@ internal static class CSharpWireCodecEmitter
         sb.AppendLine("internal static unsafe class __DotSwiftWireCodec");
         sb.AppendLine("{");
 
+        var dtosByFullName = module.Dtos.ToDictionary(d => d.CSharpFullName, StringComparer.Ordinal);
         foreach (var dto in module.Dtos)
         {
+            if (dto.FlowsToSwift)
+            {
+                int minSize = dto.Members.Sum(m => MinWireSize(m.Type, dtosByFullName, [dto.CSharpFullName]));
+                sb.AppendLine($"    public const int MinSize_{dto.CodecId} = {minSize};");
+            }
             EmitDtoCodecs(sb, dto, codecIdsByFullName, callbackProxyNamesByFullName, ref tempId);
         }
 
@@ -323,20 +329,21 @@ internal static class CSharpWireCodecEmitter
                 string itemVar = $"__item_{tempId++}";
                 sb.AppendLine($"{indent}var {listVar} = {expression};");
                 sb.AppendLine($"{indent}if ({listVar} is null) throw new global::System.NullReferenceException(\"Cannot serialize null for non-nullable collection.\");");
+                string minElementSize = FormatMinWireSize(elementType, codecIdsByFullName);
                 if (type.ListKind == CSharpListKind.Array)
                 {
-                    sb.AppendLine($"{indent}{writerName}.WriteInt32({listVar}.Length);");
+                    sb.AppendLine($"{indent}{writerName}.WriteCollectionHeader({listVar}.Length, {minElementSize});");
                 }
                 else if (type.ListKind == CSharpListKind.List)
                 {
-                    sb.AppendLine($"{indent}{writerName}.WriteInt32({listVar}.Count);");
+                    sb.AppendLine($"{indent}{writerName}.WriteCollectionHeader({listVar}.Count, {minElementSize});");
                 }
                 else
                 {
                     string materializedVar = $"__mat_{tempId++}";
                     string elementCsType = CSharpTypeFormatter.FormatManagedType(elementType);
                     sb.AppendLine($"{indent}var {materializedVar} = {listVar} as IReadOnlyCollection<{elementCsType}> ?? new List<{elementCsType}>({listVar});");
-                    sb.AppendLine($"{indent}{writerName}.WriteInt32({materializedVar}.Count);");
+                    sb.AppendLine($"{indent}{writerName}.WriteCollectionHeader({materializedVar}.Count, {minElementSize});");
                     listVar = materializedVar;
                 }
 
@@ -353,7 +360,7 @@ internal static class CSharpWireCodecEmitter
                 string itemVar = $"__item_{tempId++}";
                 sb.AppendLine($"{indent}var {setVar} = {expression};");
                 sb.AppendLine($"{indent}if ({setVar} is null) throw new global::System.NullReferenceException(\"Cannot serialize null for non-nullable set.\");");
-                sb.AppendLine($"{indent}{writerName}.WriteInt32({setVar}.Count);");
+                sb.AppendLine($"{indent}{writerName}.WriteCollectionHeader({setVar}.Count, {FormatMinWireSize(elementType, codecIdsByFullName)});");
                 sb.AppendLine($"{indent}foreach (var {itemVar} in {setVar})");
                 sb.AppendLine($"{indent}{{");
                 EmitWriteValue(sb, elementType, itemVar, writerName, indent + "    ", codecIdsByFullName, ref tempId);
@@ -368,7 +375,7 @@ internal static class CSharpWireCodecEmitter
                 string entryVar = $"__kv_{tempId++}";
                 sb.AppendLine($"{indent}var {dictVar} = {expression};");
                 sb.AppendLine($"{indent}if ({dictVar} is null) throw new global::System.NullReferenceException(\"Cannot serialize null for non-nullable dictionary.\");");
-                sb.AppendLine($"{indent}{writerName}.WriteInt32({dictVar}.Count);");
+                sb.AppendLine($"{indent}{writerName}.WriteCollectionHeader({dictVar}.Count, {FormatMinWireSize(keyType, codecIdsByFullName)} + {FormatMinWireSize(valueType, codecIdsByFullName)});");
                 sb.AppendLine($"{indent}foreach (var {entryVar} in {dictVar})");
                 sb.AppendLine($"{indent}{{");
                 EmitWriteValue(sb, keyType, $"{entryVar}.Key", writerName, indent + "    ", codecIdsByFullName, ref tempId);
@@ -575,4 +582,42 @@ internal static class CSharpWireCodecEmitter
             }
         }
     }
+
+    /// <summary>
+    /// Formats the smallest wire size of <paramref name="type"/> as a C# constant expression,
+    /// referring to the generated <c>MinSize_*</c> constant for DTOs.
+    /// </summary>
+    private static string FormatMinWireSize(TypeRef type, Dictionary<string, string> codecIdsByFullName)
+        => type.Kind == SwiftTypeKind.Dto
+            ? $"__DotSwiftWireCodec.MinSize_{codecIdsByFullName[type.CSharpFullName]}"
+            : MinWireSize(type.Kind, type.UnderlyingKind).ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    private static int MinWireSize(TypeRef type, Dictionary<string, ExportedDto> dtosByFullName, HashSet<string> visiting)
+    {
+        if (type.Kind != SwiftTypeKind.Dto) return MinWireSize(type.Kind, type.UnderlyingKind);
+
+        // A DTO that directly requires itself has no finite size; any lower bound will do.
+        if (!dtosByFullName.TryGetValue(type.CSharpFullName, out var dto) || !visiting.Add(dto.CSharpFullName)) return 0;
+
+        int size = dto.Members.Sum(m => MinWireSize(m.Type, dtosByFullName, visiting));
+        visiting.Remove(dto.CSharpFullName);
+        return size;
+    }
+
+    /// <summary>
+    /// Gets the fewest bytes a non-DTO value can occupy: its exact size when fixed,
+    /// or just its length prefix, element count, or tag when variable.
+    /// </summary>
+    private static int MinWireSize(SwiftTypeKind kind, SwiftTypeKind underlyingKind) => kind switch
+    {
+        SwiftTypeKind.Enum => MinWireSize(underlyingKind, underlyingKind),
+        SwiftTypeKind.Int16 or SwiftTypeKind.UInt16 => 2,
+        SwiftTypeKind.Int32 or SwiftTypeKind.UInt32 or SwiftTypeKind.Float => 4,
+        SwiftTypeKind.Int64 or SwiftTypeKind.UInt64 or SwiftTypeKind.Double => 8,
+        SwiftTypeKind.DateTime or SwiftTypeKind.DateTimeOffset or SwiftTypeKind.TimeSpan or SwiftTypeKind.Object => 8,
+        SwiftTypeKind.Guid => 16,
+        SwiftTypeKind.String or SwiftTypeKind.Decimal or SwiftTypeKind.Uri or SwiftTypeKind.Data => 4,
+        SwiftTypeKind.List or SwiftTypeKind.Set or SwiftTypeKind.Dictionary or SwiftTypeKind.Union => 4,
+        _ => 1
+    };
 }

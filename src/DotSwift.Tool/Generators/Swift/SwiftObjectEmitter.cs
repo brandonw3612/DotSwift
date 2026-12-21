@@ -788,7 +788,14 @@ internal static class SwiftObjectEmitter
             sb.AppendLine("        defer { __selfLease.release() }");
             sb.AppendLine($"        var __err = {bufferType}(data: nil, length: 0)");
 
-            if (property.Type.UsesBinaryWire)
+            if (property.Type.Kind == "Data")
+            {
+                sb.AppendLine("        try _dotSwiftWithDataBytes(value) { __d_val_data, __d_val_len in");
+                sb.AppendLine($"            {property.SetterEntryPoint}(__selfLease.pointer, __d_val_data, __d_val_len, &__err)");
+                SwiftMethodEmitter.EmitSyncErrorCheck(sb, manifest, "            ", noThrow: false);
+                sb.AppendLine("        }");
+            }
+            else if (property.Type.UsesBinaryWire)
             {
                 sb.AppendLine("        var __w = DotSwiftWireWriter()");
                 if (catalog.TypeWriteCanThrow(property.Type))
@@ -929,7 +936,14 @@ internal static class SwiftObjectEmitter
         string tryPrefix = noThrow ? string.Empty : "try ";
         sb.AppendLine($"{indent}var __err = {bufferType}(data: nil, length: 0)");
 
-        if (property.Type.UsesBinaryWire)
+        if (property.Type.Kind == "Data")
+        {
+            sb.AppendLine($"{indent}{tryPrefix}_dotSwiftWithDataBytes({valueExpr}) {{ __d_val_data, __d_val_len in");
+            sb.AppendLine($"{indent}    {property.SetterEntryPoint}(__d_val_data, __d_val_len, &__err)");
+            SwiftMethodEmitter.EmitSyncErrorCheck(sb, manifest, indent + "    ", noThrow: noThrow);
+            sb.AppendLine($"{indent}}}");
+        }
+        else if (property.Type.UsesBinaryWire)
         {
             bool canThrowOnWrite = catalog.TypeWriteCanThrow(property.Type);
             sb.AppendLine($"{indent}var __w = DotSwiftWireWriter()");

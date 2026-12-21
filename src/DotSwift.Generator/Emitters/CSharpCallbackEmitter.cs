@@ -337,8 +337,6 @@ internal static class CSharpCallbackEmitter
         {
             string exactReturnType = CSharpTypeFormatter.FormatExactCSharpType(returnType);
             string bufParam = $"__buf_{tempId++}";
-            string readerVar = $"__r_{tempId++}";
-            string retVar = $"__ret_{tempId++}";
             string methodCallPrefix = methodId.HasValue
                 ? $"global::DotSwift.Runtime.DotSwiftCallbackRuntime.InvokeInterfaceSync<{exactReturnType}>({handleVar}, {invokeVar}, {methodId.Value}, {argsDataExpr}, {argsLenExpr},"
                 : $"global::DotSwift.Runtime.DotSwiftCallbackRuntime.InvokeSync<{exactReturnType}>({handleVar}, {invokeVar}, {argsDataExpr}, {argsLenExpr},";
@@ -346,9 +344,7 @@ internal static class CSharpCallbackEmitter
             sb.AppendLine($"{callIndent}return {methodCallPrefix}");
             sb.AppendLine($"{callIndent}    static ({bufParam}) =>");
             sb.AppendLine($"{callIndent}    {{");
-            sb.AppendLine($"{callIndent}        var {readerVar} = new global::DotSwift.Wire.DotSwiftWireReader({bufParam}.Data, {bufParam}.Length);");
-            CSharpWireCodecEmitter.EmitReadValue(sb, returnType, retVar, readerVar, callIndent + "        ", codecIdsByFullName, callbackProxyNamesByFullName, ref tempId);
-            sb.AppendLine($"{callIndent}        return {retVar};");
+            EmitDecodeResult(sb, returnType, bufParam, callIndent + "        ", codecIdsByFullName, callbackProxyNamesByFullName, ref tempId);
             sb.AppendLine($"{callIndent}    }}{deliveredArg});");
         }
 
@@ -417,8 +413,6 @@ internal static class CSharpCallbackEmitter
         else
         {
             string bufParam = $"__buf_{tempId++}";
-            string readerVar = $"__r_{tempId++}";
-            string retVar = $"__ret_{tempId++}";
 
             string methodCallPrefix = methodId.HasValue
                 ? $"global::DotSwift.Runtime.DotSwiftCallbackRuntime.InvokeInterfaceAsync<{exactUnwrappedReturnType}>({handleVar}, {invokeVar}, {cancelVar}, {releaseTaskVar}, {methodId.Value}, {argsDataExpr}, {argsLenExpr}, {ctExpr},"
@@ -427,9 +421,7 @@ internal static class CSharpCallbackEmitter
             sb.AppendLine($"{callIndent}var {taskVar} = {methodCallPrefix}");
             sb.AppendLine($"{callIndent}    static ({bufParam}) =>");
             sb.AppendLine($"{callIndent}    {{");
-            sb.AppendLine($"{callIndent}        var {readerVar} = new global::DotSwift.Wire.DotSwiftWireReader({bufParam}.Data, {bufParam}.Length);");
-            CSharpWireCodecEmitter.EmitReadValue(sb, returnType, retVar, readerVar, callIndent + "        ", codecIdsByFullName, callbackProxyNamesByFullName, ref tempId);
-            sb.AppendLine($"{callIndent}        return {retVar};");
+            EmitDecodeResult(sb, returnType, bufParam, callIndent + "        ", codecIdsByFullName, callbackProxyNamesByFullName, ref tempId);
             sb.AppendLine($"{callIndent}    }}{deliveredArg});");
             sb.AppendLine(isValueTask
                 ? $"{callIndent}return new global::System.Threading.Tasks.ValueTask<{exactUnwrappedReturnType}>({taskVar});"
@@ -440,6 +432,32 @@ internal static class CSharpCallbackEmitter
         {
             EmitEndArguments(sb, writerVar!, deliveredVar!, indent);
         }
+    }
+
+    /// <summary>
+    /// Emits the statements inside a callback result decoder, reading the buffer <paramref name="bufferVar"/> borrowed from Swift.
+    /// A bare <c>byte[]</c> or <c>ReadOnlyMemory&lt;byte&gt;</c> result arrives as raw bytes rather than wire-encoded.
+    /// </summary>
+    private static void EmitDecodeResult(
+        StringBuilder sb,
+        TypeRef returnType,
+        string bufferVar,
+        string indent,
+        Dictionary<string, string> codecIdsByFullName,
+        Dictionary<string, string> callbackProxyNamesByFullName,
+        ref int tempId)
+    {
+        if (returnType.Kind == SwiftTypeKind.Data)
+        {
+            sb.AppendLine($"{indent}return global::DotSwift.Runtime.DotSwiftRuntime.ReadBytes({bufferVar}.Data, {bufferVar}.Length);");
+            return;
+        }
+
+        string readerVar = $"__r_{tempId++}";
+        string resultVar = $"__ret_{tempId++}";
+        sb.AppendLine($"{indent}var {readerVar} = new global::DotSwift.Wire.DotSwiftWireReader({bufferVar}.Data, {bufferVar}.Length);");
+        CSharpWireCodecEmitter.EmitReadValue(sb, returnType, resultVar, readerVar, indent, codecIdsByFullName, callbackProxyNamesByFullName, ref tempId);
+        sb.AppendLine($"{indent}return {resultVar};");
     }
 
     /// <summary>

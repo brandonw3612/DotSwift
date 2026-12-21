@@ -162,13 +162,7 @@ internal static class SwiftCallbackEmitter
             else
             {
                 body.AppendLine($"{taskIndent}        let __ret = {callExpr}");
-                body.AppendLine($"{taskIndent}        var __w = DotSwiftWireWriter()");
-                if (catalog.TypeWriteCanThrow(returnType))
-                {
-                    body.AppendLine($"{taskIndent}        defer {{ __w._releaseBorrowedHandles() }}");
-                }
-                SwiftWireCodecEmitter.EmitWriteValue(body, returnType, "__ret", "__w", taskIndent + "        ", catalog, ref tempId);
-                body.AppendLine($"{taskIndent}        __completion.succeed(bytes: __w.bytes)");
+                EmitDeliverResult(body, returnType, $"{taskIndent}        ", isAsync: true, catalog, ref tempId);
             }
             body.AppendLine($"{taskIndent}    }} catch {{");
             body.AppendLine($"{taskIndent}        __completion.fail(error)");
@@ -223,13 +217,7 @@ internal static class SwiftCallbackEmitter
             else
             {
                 body.AppendLine($"{indent}            let __ret = {callExpr}");
-                body.AppendLine($"{indent}            var __w = DotSwiftWireWriter()");
-                if (catalog.TypeWriteCanThrow(returnType))
-                {
-                    body.AppendLine($"{indent}            defer {{ __w._releaseBorrowedHandles() }}");
-                }
-                SwiftWireCodecEmitter.EmitWriteValue(body, returnType, "__ret", "__w", indent + "            ", catalog, ref tempId);
-                body.AppendLine($"{indent}            _dotSwiftDeliverSyncResult(__w.bytes, context: resultCtx, resultFn: resultFn)");
+                EmitDeliverResult(body, returnType, $"{indent}            ", isAsync: false, catalog, ref tempId);
             }
 
             body.AppendLine($"{indent}        }} catch {{");
@@ -244,6 +232,37 @@ internal static class SwiftCallbackEmitter
             sb.AppendLine($"{indent}    }}");
             sb.AppendLine($"{indent})");
         }
+    }
+
+    /// <summary>
+    /// Emits statements that hand the callback result <c>__ret</c> to .NET, which reads it before the call returns.
+    /// A bare <c>Data</c> result is lent as raw bytes; every other type is wire-encoded first.
+    /// </summary>
+    private static void EmitDeliverResult(
+        StringBuilder sb,
+        TypeRefManifest returnType,
+        string indent,
+        bool isAsync,
+        SwiftTypeCatalog catalog,
+        ref int tempId)
+    {
+        if (returnType.Kind == "Data")
+        {
+            sb.AppendLine(isAsync
+                ? $"{indent}__completion.succeed(data: __ret)"
+                : $"{indent}_dotSwiftWithDataBytes(__ret) {{ resultFn?(resultCtx, $0, $1) }}");
+            return;
+        }
+
+        sb.AppendLine($"{indent}var __w = DotSwiftWireWriter()");
+        if (catalog.TypeWriteCanThrow(returnType))
+        {
+            sb.AppendLine($"{indent}defer {{ __w._releaseBorrowedHandles() }}");
+        }
+        SwiftWireCodecEmitter.EmitWriteValue(sb, returnType, "__ret", "__w", indent, catalog, ref tempId);
+        sb.AppendLine(isAsync
+            ? $"{indent}__completion.succeed(bytes: __w.bytes)"
+            : $"{indent}_dotSwiftDeliverSyncResult(__w.bytes, context: resultCtx, resultFn: resultFn)");
     }
 
     private static void EmitBoxCallbackInterfaceHelper(
@@ -281,13 +300,7 @@ internal static class SwiftCallbackEmitter
                 {
                     body.AppendLine($"                case {property.GetterMethodId.Value}:");
                     body.AppendLine($"                    let __ret = try __box.value.{SwiftFormatting.EscapeIdentifier(property.Name)}");
-                    body.AppendLine("                    var __w = DotSwiftWireWriter()");
-                    if (catalog.TypeWriteCanThrow(property.Type))
-                    {
-                        body.AppendLine("                    defer { __w._releaseBorrowedHandles() }");
-                    }
-                    SwiftWireCodecEmitter.EmitWriteValue(body, property.Type, "__ret", "__w", "                    ", catalog, ref tempId);
-                    body.AppendLine("                    _dotSwiftDeliverSyncResult(__w.bytes, context: resultCtx, resultFn: resultFn)");
+                    EmitDeliverResult(body, property.Type, "                    ", isAsync: false, catalog, ref tempId);
                 }
                 if (property.SetterMethodId.HasValue)
                 {
@@ -325,13 +338,7 @@ internal static class SwiftCallbackEmitter
                 else
                 {
                     body.AppendLine($"                    let __ret = {callExpr}");
-                    body.AppendLine("                    var __w = DotSwiftWireWriter()");
-                    if (catalog.TypeWriteCanThrow(method.ReturnType))
-                    {
-                        body.AppendLine("                    defer { __w._releaseBorrowedHandles() }");
-                    }
-                    SwiftWireCodecEmitter.EmitWriteValue(body, method.ReturnType, "__ret", "__w", "                    ", catalog, ref tempId);
-                    body.AppendLine("                    _dotSwiftDeliverSyncResult(__w.bytes, context: resultCtx, resultFn: resultFn)");
+                    EmitDeliverResult(body, method.ReturnType, "                    ", isAsync: false, catalog, ref tempId);
                 }
             }
 
@@ -402,13 +409,7 @@ internal static class SwiftCallbackEmitter
                 else
                 {
                     body.AppendLine($"{caseIndent}        let __ret = {callExpr}");
-                    body.AppendLine($"{caseIndent}        var __w = DotSwiftWireWriter()");
-                    if (catalog.TypeWriteCanThrow(method.ReturnType))
-                    {
-                        body.AppendLine($"{caseIndent}        defer {{ __w._releaseBorrowedHandles() }}");
-                    }
-                    SwiftWireCodecEmitter.EmitWriteValue(body, method.ReturnType, "__ret", "__w", caseIndent + "        ", catalog, ref tempId);
-                    body.AppendLine($"{caseIndent}        __completion.succeed(bytes: __w.bytes)");
+                    EmitDeliverResult(body, method.ReturnType, $"{caseIndent}        ", isAsync: true, catalog, ref tempId);
                 }
                 body.AppendLine($"{caseIndent}    }} catch {{");
                 body.AppendLine($"{caseIndent}        __completion.fail(error)");

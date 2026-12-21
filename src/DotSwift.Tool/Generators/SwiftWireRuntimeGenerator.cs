@@ -28,12 +28,33 @@ public static class SwiftWireRuntimeGenerator
                 bytes.reserveCapacity(initialCapacity)
             }
 
+            /// Makes room for a write of known size with a little headroom, so the fields that follow a large
+            /// payload do not copy it again. Scalar writes rely on the array's own amortized growth instead.
+            private mutating func ensureCapacity(_ additional: Int) {
+                let required = bytes.count + additional
+                if required > bytes.capacity {
+                    bytes.reserveCapacity(max(bytes.capacity * 2, required + required / 8))
+                }
+            }
+
+            @inline(__always)
+            private mutating func appendRaw<T>(_ value: T) {
+                withUnsafeBytes(of: value) { bytes.append(contentsOf: $0) }
+            }
+
+            /// Writes the element count that starts a collection and reserves room for its elements up front.
+            /// `minElementSize` is the smallest number of bytes any single element can occupy.
+            internal mutating func writeCollectionHeader(count: Int, minElementSize: Int) {
+                ensureCapacity(4 + count * minElementSize)
+                writeInt32(Int32(count))
+            }
+
             internal mutating func writeBool(_ value: Bool) {
-                bytes.append(value ? 1 : 0)
+                writeUInt8(value ? 1 : 0)
             }
 
             internal mutating func writeInt8(_ value: Int8) {
-                bytes.append(UInt8(bitPattern: value))
+                writeUInt8(UInt8(bitPattern: value))
             }
 
             internal mutating func writeUInt8(_ value: UInt8) {
@@ -41,33 +62,27 @@ public static class SwiftWireRuntimeGenerator
             }
 
             internal mutating func writeInt16(_ value: Int16) {
-                var le = value.littleEndian
-                withUnsafeBytes(of: &le) { bytes.append(contentsOf: $0) }
+                appendRaw(value.littleEndian)
             }
 
             internal mutating func writeUInt16(_ value: UInt16) {
-                var le = value.littleEndian
-                withUnsafeBytes(of: &le) { bytes.append(contentsOf: $0) }
+                appendRaw(value.littleEndian)
             }
 
             internal mutating func writeInt32(_ value: Int32) {
-                var le = value.littleEndian
-                withUnsafeBytes(of: &le) { bytes.append(contentsOf: $0) }
+                appendRaw(value.littleEndian)
             }
 
             internal mutating func writeUInt32(_ value: UInt32) {
-                var le = value.littleEndian
-                withUnsafeBytes(of: &le) { bytes.append(contentsOf: $0) }
+                appendRaw(value.littleEndian)
             }
 
             internal mutating func writeInt64(_ value: Int64) {
-                var le = value.littleEndian
-                withUnsafeBytes(of: &le) { bytes.append(contentsOf: $0) }
+                appendRaw(value.littleEndian)
             }
 
             internal mutating func writeUInt64(_ value: UInt64) {
-                var le = value.littleEndian
-                withUnsafeBytes(of: &le) { bytes.append(contentsOf: $0) }
+                appendRaw(value.littleEndian)
             }
 
             internal mutating func writeFloat(_ value: Float) {
@@ -80,23 +95,25 @@ public static class SwiftWireRuntimeGenerator
 
             internal mutating func writeString(_ value: String) {
                 let utf8 = value.utf8
+                ensureCapacity(4 + utf8.count)
                 writeInt32(Int32(utf8.count))
                 bytes.append(contentsOf: utf8)
             }
 
             internal mutating func writeBytes(_ value: [UInt8]) {
+                ensureCapacity(4 + value.count)
                 writeInt32(Int32(value.count))
                 bytes.append(contentsOf: value)
             }
 
             internal mutating func writeData(_ value: Data) {
+                ensureCapacity(4 + value.count)
                 writeInt32(Int32(value.count))
                 bytes.append(contentsOf: value)
             }
 
             internal mutating func writeUUID(_ value: UUID) {
-                var raw = value.uuid
-                withUnsafeBytes(of: &raw) { bytes.append(contentsOf: $0) }
+                appendRaw(value.uuid)
             }
 
             internal mutating func writeDate(_ value: Date) {
@@ -283,6 +300,23 @@ public static class SwiftWireRuntimeGenerator
             return try copy.withUTF8 { buffer in
                 try body(buffer.baseAddress, Int32(buffer.count))
             }
+        }
+
+        /// Lends the raw bytes of `data` to `body` without wire-encoding or copying them.
+        internal func _dotSwiftWithDataBytes<R>(_ data: Data, _ body: (UnsafePointer<UInt8>?, Int32) throws -> R) rethrows -> R {
+            return try data.withUnsafeBytes { raw in
+                try body(raw.bindMemory(to: UInt8.self).baseAddress, Int32(raw.count))
+            }
+        }
+
+        /// Wraps a native buffer returned by .NET as `Data` without copying it.
+        /// `free` runs exactly once, when the last `Data` sharing the buffer is released.
+        internal func _dotSwiftAdoptData(_ data: UnsafeMutablePointer<UInt8>?, length: Int32, free: @escaping @Sendable () -> Void) -> Data {
+            guard let data = data, length > 0 else {
+                free()
+                return Data()
+            }
+            return Data(bytesNoCopy: data, count: Int(length), deallocator: .custom { _, _ in free() })
         }
 
         /// Runs `body` inside an Objective-C autorelease pool on Apple platforms.
@@ -570,6 +604,10 @@ public static class SwiftWireRuntimeGenerator
                 self.continuation = continuation
                 self.keepAlive = keepAlive
                 self.decode = decode
+            }
+
+            internal func succeed(_ value: T) {
+                continuation.resume(returning: value)
             }
 
             internal func complete(status: UInt8, data: UnsafePointer<UInt8>?, length: Int32) {
@@ -1059,9 +1097,18 @@ public static class SwiftWireRuntimeGenerator
                 self.completeFn = completeFn
             }
 
+            /// Lends `bytes` to .NET, which decodes them before `completeFn` returns.
             internal func succeed(bytes: [UInt8]) {
-                let buf = _dotSwiftAllocNativeBuffer(bytes)
-                completeFn?(context, 0, buf)
+                bytes.withUnsafeBufferPointer { succeed(borrowing: $0.baseAddress, Int32($0.count)) }
+            }
+
+            /// Lends raw `data` to .NET, which copies it before `completeFn` returns.
+            internal func succeed(data: Data) {
+                _dotSwiftWithDataBytes(data) { succeed(borrowing: $0, $1) }
+            }
+
+            private func succeed(borrowing data: UnsafePointer<UInt8>?, _ length: Int32) {
+                completeFn?(context, 0, {{bufferType}}(data: UnsafeMutablePointer(mutating: data), length: length))
             }
 
             internal func succeedEmpty() {

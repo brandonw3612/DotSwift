@@ -53,21 +53,32 @@ public unsafe ref struct DotSwiftWireWriter
     /// </summary>
     public readonly int WrittenLength => _position;
 
+    /// <summary>Gets the number of bytes currently allocated for the native buffer.</summary>
+    internal readonly int Capacity => _capacity;
+
     /// <summary>
     /// Ensures the native buffer has enough remaining capacity to accommodate <paramref name="additionalBytes"/>,
-    /// growing the allocation exponentially via <see cref="NativeMemory.Realloc"/> if needed.
+    /// growing the allocation via <see cref="NativeMemory.Realloc"/> if needed.
     /// </summary>
     /// <param name="additionalBytes">The number of additional bytes required.</param>
-    private void EnsureCapacity(int additionalBytes)
+    /// <exception cref="InvalidOperationException">Thrown when the payload would exceed 2 GB.</exception>
+    private void EnsureCapacity(long additionalBytes)
     {
-        int requiredCapacity = _position + additionalBytes;
+        long requiredCapacity = _position + additionalBytes;
         if (requiredCapacity <= _capacity) return;
 
-        int newCapacity = _capacity == 0 ? DefaultInitialCapacity : _capacity;
-        while (newCapacity < requiredCapacity) newCapacity *= 2;
+        if (requiredCapacity > int.MaxValue)
+        {
+            throw new InvalidOperationException("DotSwift wire payload exceeds the maximum size of 2 GB.");
+        }
+
+        // Double for amortized small writes. A single large write instead gets its size plus a little headroom,
+        // so the fields that follow it do not move the whole payload again.
+        long newCapacity = Math.Max(_capacity * 2L, requiredCapacity + requiredCapacity / 8);
+        newCapacity = Math.Clamp(newCapacity, DefaultInitialCapacity, int.MaxValue);
 
         _buffer = (byte*)NativeMemory.Realloc(_buffer, (nuint)newCapacity);
-        _capacity = newCapacity;
+        _capacity = (int)newCapacity;
     }
 
     /// <summary>
@@ -203,6 +214,18 @@ public unsafe ref struct DotSwiftWireWriter
         {
             bytes.CopyTo(Reserve(bytes.Length));
         }
+    }
+
+    /// <summary>
+    /// Writes the 32-bit element count that starts a collection and reserves room for its elements up front,
+    /// so serializing a large collection does not repeatedly grow and move the buffer.
+    /// </summary>
+    /// <param name="count">The number of elements that follow.</param>
+    /// <param name="minElementSize">The smallest number of bytes any single element can occupy on the wire.</param>
+    public void WriteCollectionHeader(int count, int minElementSize)
+    {
+        EnsureCapacity(sizeof(int) + (long)count * minElementSize);
+        WriteInt32(count);
     }
 
     /// <summary>

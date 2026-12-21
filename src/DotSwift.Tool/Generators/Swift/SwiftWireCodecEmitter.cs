@@ -116,7 +116,7 @@ internal static class SwiftWireCodecEmitter
                 string listVar = $"__list_{tempId++}";
                 string itemVar = $"__item_{tempId++}";
                 sb.AppendLine($"{indent}let {listVar} = {expression}");
-                sb.AppendLine($"{indent}{writerName}.writeInt32(Int32({listVar}.count))");
+                sb.AppendLine($"{indent}{writerName}.writeCollectionHeader(count: {listVar}.count, minElementSize: {catalog.MinWireSize(elementType)})");
                 sb.AppendLine($"{indent}for {itemVar} in {listVar} {{");
                 EmitWriteValue(sb, elementType, itemVar, writerName, indent + "    ", catalog, ref tempId);
                 sb.AppendLine($"{indent}}}");
@@ -129,7 +129,7 @@ internal static class SwiftWireCodecEmitter
                 string setVar = $"__set_{tempId++}";
                 string itemVar = $"__item_{tempId++}";
                 sb.AppendLine($"{indent}let {setVar} = {expression}");
-                sb.AppendLine($"{indent}{writerName}.writeInt32(Int32({setVar}.count))");
+                sb.AppendLine($"{indent}{writerName}.writeCollectionHeader(count: {setVar}.count, minElementSize: {catalog.MinWireSize(elementType)})");
                 sb.AppendLine($"{indent}for {itemVar} in {setVar} {{");
                 EmitWriteValue(sb, elementType, itemVar, writerName, indent + "    ", catalog, ref tempId);
                 sb.AppendLine($"{indent}}}");
@@ -142,7 +142,7 @@ internal static class SwiftWireCodecEmitter
                 string keyVar = $"__k_{tempId++}";
                 string valueVar = $"__v_{tempId++}";
                 sb.AppendLine($"{indent}let {dictVar} = {expression}");
-                sb.AppendLine($"{indent}{writerName}.writeInt32(Int32({dictVar}.count))");
+                sb.AppendLine($"{indent}{writerName}.writeCollectionHeader(count: {dictVar}.count, minElementSize: {catalog.MinWireSize(type.KeyType!) + catalog.MinWireSize(type.ValueType!)})");
                 sb.AppendLine($"{indent}for ({keyVar}, {valueVar}) in {dictVar} {{");
                 EmitWriteValue(sb, type.KeyType!, keyVar, writerName, indent + "    ", catalog, ref tempId);
                 EmitWriteValue(sb, type.ValueType!, valueVar, writerName, indent + "    ", catalog, ref tempId);

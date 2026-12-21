@@ -73,7 +73,8 @@ internal static class SwiftMethodEmitter
         for (int i = 0; i < parameters.Count; i++)
         {
             var parameter = parameters[i];
-            if (!parameter.Type.UsesBinaryWire) continue;
+            // Top-level Data is lent to .NET as raw bytes instead of being copied into a wire writer.
+            if (!parameter.Type.UsesBinaryWire || parameter.Type.Kind == "Data") continue;
 
             string writerVar = $"__w_{i}";
             bool canBorrowObjects = catalog.TypeWriteCanThrow(parameter.Type);
@@ -219,7 +220,18 @@ internal static class SwiftMethodEmitter
         for (int i = 0; i < parameters.Count; i++)
         {
             var parameter = parameters[i];
-            if (parameter.Type.UsesBinaryWire)
+            if (parameter.Type.Kind == "Data")
+            {
+                string dataVar = $"__d_{i}_data";
+                string lenVar = $"__d_{i}_len";
+                string prefix = formatClosurePrefix(openClosures, indentLevel);
+                sb.AppendLine($"{prefix}_dotSwiftWithDataBytes({SwiftFormatting.EscapeIdentifier(parameter.Name)}) {{ {dataVar}, {lenVar} in");
+                indentLevel++;
+                openClosures++;
+                callArgs.Add(dataVar);
+                callArgs.Add(lenVar);
+            }
+            else if (parameter.Type.UsesBinaryWire)
             {
                 string wireBufferExpr = wireBufferExprs[i];
                 string bufferVar = $"__buf_{i}";
@@ -281,6 +293,13 @@ internal static class SwiftMethodEmitter
     }
 
     /// <summary>
+    /// Formats an expression that turns the owned native buffer <paramref name="bufferVar"/> into <c>Data</c> without copying,
+    /// deferring <c>*_free_buffer</c> until that <c>Data</c> is released.
+    /// </summary>
+    private static string FormatAdoptData(ExportManifest manifest, string bufferVar)
+        => $"_dotSwiftAdoptData({bufferVar}.data, length: {bufferVar}.length) {{ {manifest.FreeBufferEntryPoint}({bufferVar}) }}";
+
+    /// <summary>
     /// Emits the synchronous C ABI error buffer check (<c>if __err.data != nil</c>) that frees <c>__err</c>,
     /// runs an optional cleanup statement on partial results, and either throws <c>DotSwiftError</c> or traps via <c>fatalError</c>.
     /// </summary>
@@ -332,6 +351,19 @@ internal static class SwiftMethodEmitter
         SwiftTypeCatalog catalog,
         ref int tempId)
     {
+        if (returnType.Kind == "Data")
+        {
+            sb.AppendLine($"{bodyIndent}let __resBuf = {cCall}");
+            EmitSyncErrorCheck(
+                sb,
+                manifest,
+                bodyIndent,
+                noThrow,
+                cleanupStatementOnError: $"if __resBuf.data != nil {{ {manifest.FreeBufferEntryPoint}(__resBuf) }}");
+            sb.AppendLine($"{bodyIndent}return {FormatAdoptData(manifest, "__resBuf")}");
+            return;
+        }
+
         if (returnType.UsesBinaryWire)
         {
             sb.AppendLine($"{bodyIndent}let __resBuf = {cCall}");
@@ -750,9 +782,15 @@ internal static class SwiftMethodEmitter
         {
             sb.AppendLine($"{bodyIndent}defer {{ __borrowScope.releaseAll() }}");
         }
+        bool returnsData = method.ReturnType.Kind == "Data";
         if (isVoid)
         {
             sb.AppendLine($"{bodyIndent}let __box = _DotSwiftAsyncBox<Void>(continuation: continuation{keepAliveArg}) {{ _, _ in () }}");
+        }
+        else if (returnsData)
+        {
+            // Successful payloads are adopted by the callback below, so this decoder never runs.
+            sb.AppendLine($"{bodyIndent}let __box = _DotSwiftAsyncBox<Data>(continuation: continuation{keepAliveArg}) {{ _, _ in Data() }}");
         }
         else
         {
@@ -766,6 +804,14 @@ internal static class SwiftMethodEmitter
         sb.AppendLine($"{bodyIndent}let __ctx = Unmanaged.passRetained(__box).toOpaque()");
         sb.AppendLine($"{bodyIndent}let __cb: {asyncCallbackType} = {{ rawCtx, status, buf in");
         var cbBody = new StringBuilder();
+        if (returnsData)
+        {
+            cbBody.AppendLine($"{bodyIndent}    if status == 0, let rawCtx = rawCtx {{");
+            cbBody.AppendLine($"{bodyIndent}        let box = Unmanaged<_DotSwiftAsyncBox<Data>>.fromOpaque(rawCtx).takeRetainedValue()");
+            cbBody.AppendLine($"{bodyIndent}        box.succeed({FormatAdoptData(manifest, "buf")})");
+            cbBody.AppendLine($"{bodyIndent}        return");
+            cbBody.AppendLine($"{bodyIndent}    }}");
+        }
         cbBody.AppendLine($"{bodyIndent}    defer {{ {manifest.FreeBufferEntryPoint}(buf) }}");
         cbBody.AppendLine($"{bodyIndent}    guard let rawCtx = rawCtx else {{ return }}");
         cbBody.AppendLine($"{bodyIndent}    let box = Unmanaged<_DotSwiftAsyncBox<{swiftReturnType}>>.fromOpaque(rawCtx).takeRetainedValue()");
