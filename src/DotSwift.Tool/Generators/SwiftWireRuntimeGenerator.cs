@@ -655,13 +655,12 @@ public static class SwiftWireRuntimeGenerator
             }
 
             internal func onItem(data: UnsafePointer<UInt8>?, length: Int32) {
-                lock.lock()
-                let terminated = isTerminated
-                lock.unlock()
-                if terminated { return }
+                // Always decode, even after termination: the payload may carry .NET object handles
+                // (GCHandles) that are freed only when the decoded Swift wrappers deinit.
+                // Skipping the decode for late items would leak those handles.
+                let value: T
                 do {
-                    let value = try decode(data, length)
-                    continuation.yield(value)
+                    value = try decode(data, length)
                 } catch {
                     lock.lock()
                     let alreadyTerminated = isTerminated
@@ -670,7 +669,14 @@ public static class SwiftWireRuntimeGenerator
                     if !alreadyTerminated {
                         continuation.finish(throwing: error)
                     }
+                    return
                 }
+                lock.lock()
+                let terminated = isTerminated
+                lock.unlock()
+                // Dropping `value` here releases any object handles it owns.
+                if terminated { return }
+                continuation.yield(value)
             }
 
             internal func onFinish(status: UInt8, data: UnsafePointer<UInt8>?, length: Int32) {

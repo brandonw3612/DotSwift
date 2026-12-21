@@ -469,6 +469,157 @@ public sealed class EventStreamTests
     }
 
     [Fact]
+    public void Events_SwiftRuntimeExecution_LateItemAfterTerminationReleasesObjectHandles()
+    {
+        string source = """
+            using System;
+            using DotSwift.Attributes;
+
+            [assembly: SwiftObject(typeof(LateEvents.Item))]
+            [assembly: SwiftStatic(typeof(LateEvents.Hub))]
+
+            namespace LateEvents;
+
+            public sealed class Item
+            {
+                internal Item() { }
+            }
+
+            public static class Hub
+            {
+                public static event Action<Item>? ItemArrived;
+            }
+            """;
+
+        var (diagnostics, _, manifestCs, outputCompilation) = GeneratorTestHarness.RunGeneratorWithCompilation(source);
+        GeneratorTestHarness.AssertNoErrors(diagnostics, outputCompilation);
+
+        var manifest = GeneratorTestHarness.ParseManifest(manifestCs);
+        var swiftFiles = SwiftCodeGenerator.GenerateSwiftFiles("CLateEvents", manifest);
+
+        var itemObj = Assert.Single(manifest.Objects, o => o.Name == "Item");
+        var arrivedEvent = Assert.Single(manifest.Events, e => e.SwiftEventName == "itemArrived");
+
+        string pfx = manifest.SymbolPrefix;
+        string cShim = $$"""
+            #include <stdint.h>
+            #include <stdlib.h>
+            #include <string.h>
+            #include <stdatomic.h>
+            #include "CLateEvents.h"
+
+            static void* g_ctx = NULL;
+            static {{pfx}}_async_callback g_cb = NULL;
+            static _Atomic int g_cancel_count = 0;
+            static _Atomic int g_release_first = 0;
+            static _Atomic int g_release_late = 0;
+            static _Atomic int g_release_other = 0;
+
+            void {{manifest.FreeStringEntryPoint}}(char* ptr) { free(ptr); }
+            void {{manifest.FreeBufferEntryPoint}}({{pfx}}_buffer buffer) { if (buffer.data) free(buffer.data); }
+
+            void* {{manifest.CancelCreateEntryPoint}}(void) { return calloc(1, 8); }
+            void {{manifest.CancelTriggerEntryPoint}}(void* handle) { (void)handle; atomic_fetch_add(&g_cancel_count, 1); }
+            void {{manifest.CancelReleaseEntryPoint}}(void* handle) { free(handle); }
+
+            void {{itemObj.ReleaseEntryPoint}}(void* handle) {
+                intptr_t h = (intptr_t)handle;
+                if (h == 0x1000) atomic_fetch_add(&g_release_first, 1);
+                else if (h == 0x2000) atomic_fetch_add(&g_release_late, 1);
+                else atomic_fetch_add(&g_release_other, 1);
+            }
+
+            static {{pfx}}_buffer make_handle_buf(int64_t h) {
+                uint8_t* data = (uint8_t*)malloc(8);
+                memcpy(data, &h, 8);
+                {{pfx}}_buffer b = { data, 8 };
+                return b;
+            }
+
+            void {{arrivedEvent.EntryPoint}}(int8_t buffering_policy, int32_t buffering_capacity, void* cancel_handle, void* context, {{pfx}}_async_callback callback) {
+                (void)buffering_policy; (void)buffering_capacity; (void)cancel_handle;
+                g_ctx = context;
+                g_cb = callback;
+                // Deliver one item; leave the subscription open so Swift's early break terminates the stream.
+                callback(context, 0, make_handle_buf(0x1000));
+            }
+
+            // Simulates .NET delivering an item that was already queued when Swift cancelled,
+            // followed by the completion signal that .NET sends once it observes the cancellation.
+            void late_deliver_and_finish(void) {
+                g_cb(g_ctx, 0, make_handle_buf(0x2000));
+                {{pfx}}_buffer empty = { NULL, 0 };
+                g_cb(g_ctx, 1, empty);
+            }
+
+            int32_t late_cancel_count(void) { return atomic_load(&g_cancel_count); }
+            int32_t late_release_first(void) { return atomic_load(&g_release_first); }
+            int32_t late_release_late(void) { return atomic_load(&g_release_late); }
+            int32_t late_release_other(void) { return atomic_load(&g_release_other); }
+            """;
+
+        string mainSwift = """
+            import Foundation
+
+            @_silgen_name("late_deliver_and_finish") func lateDeliverAndFinish()
+            @_silgen_name("late_cancel_count") func lateCancelCount() -> Int32
+            @_silgen_name("late_release_first") func lateReleaseFirst() -> Int32
+            @_silgen_name("late_release_late") func lateReleaseLate() -> Int32
+            @_silgen_name("late_release_other") func lateReleaseOther() -> Int32
+
+            func fail(_ msg: String) -> Never {
+                fputs("FAILURE: \(msg)\n", stderr)
+                exit(1)
+            }
+
+            func waitUntil(_ condition: () -> Bool) -> Bool {
+                var waited = 0
+                while !condition() && waited < 2_000 {
+                    usleep(5_000)
+                    waited += 5
+                }
+                return condition()
+            }
+
+            let semaphore = DispatchSemaphore(value: 0)
+            Task.detached {
+                do {
+                    var received = 0
+                    for try await item in Hub.itemArrived() {
+                        _ = item
+                        received += 1
+                        break
+                    }
+                    if received != 1 { fail("Expected 1 item before break, got \(received)") }
+                } catch {
+                    fail("Unexpected error: \(error)")
+                }
+                semaphore.signal()
+            }
+            semaphore.wait()
+
+            if !waitUntil({ lateCancelCount() >= 1 }) { fail("Early break did not trigger .NET cancellation") }
+            if !waitUntil({ lateReleaseFirst() == 1 }) { fail("Delivered item handle was not released (count \(lateReleaseFirst()))") }
+
+            // The stream is terminated now; an item arriving late must still be decoded so its handle is freed.
+            lateDeliverAndFinish()
+            if !waitUntil({ lateReleaseLate() == 1 }) {
+                fail("Late item handle leaked after stream termination (release count \(lateReleaseLate()))")
+            }
+            if lateReleaseFirst() != 1 { fail("First handle released \(lateReleaseFirst()) times") }
+            if lateReleaseOther() != 0 { fail("Unexpected handle released") }
+            print("LATE_EVENT_HANDLE_TEST_PASSED")
+            """;
+
+        GeneratorTestHarness.AssertSwiftRuntimeExecution(
+            "CLateEvents",
+            manifest,
+            swiftFiles,
+            cShim,
+            mainSwift);
+    }
+
+    [Fact]
     public void Events_UnsupportedDelegateShapes_EmitDiagnostics()
     {
         string source = """
