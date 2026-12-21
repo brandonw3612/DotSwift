@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
+using DotSwift.Runtime;
 
 namespace DotSwift.Wire;
 
@@ -9,6 +10,11 @@ namespace DotSwift.Wire;
 /// High-performance, NativeAOT-safe little-endian binary writer backed directly by native memory.
 /// Produces a zero-copy <see cref="DotSwiftBuffer"/> for returning DTOs, collections, and async results to Swift.
 /// </summary>
+/// <remarks>
+/// The writer owns every object handle allocated by <see cref="WriteObjectHandle"/> until ownership moves to Swift
+/// via <see cref="DetachBuffer"/> or <see cref="TransferObjectHandles"/>. <see cref="Dispose"/> releases any handles
+/// still owned, so a payload that is never delivered does not leak them.
+/// </remarks>
 public unsafe ref struct DotSwiftWireWriter
 {
     private const int DefaultInitialCapacity = 256;
@@ -16,6 +22,10 @@ public unsafe ref struct DotSwiftWireWriter
     private byte* _buffer;
     private int _capacity;
     private int _position;
+
+    // The first handle is stored inline so payloads carrying a single object need no managed allocation.
+    private nint _firstHandle;
+    private List<nint>? _moreHandles;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="DotSwiftWireWriter"/> struct
@@ -31,6 +41,17 @@ public unsafe ref struct DotSwiftWireWriter
         _buffer = (byte*)NativeMemory.Alloc((nuint)_capacity);
         _position = 0;
     }
+
+    /// <summary>
+    /// Gets a pointer to the bytes written so far. Invalidated by any further write, <see cref="DetachBuffer"/>,
+    /// or <see cref="Dispose"/>.
+    /// </summary>
+    public readonly byte* WrittenData => _buffer;
+
+    /// <summary>
+    /// Gets the number of bytes written so far.
+    /// </summary>
+    public readonly int WrittenLength => _position;
 
     /// <summary>
     /// Ensures the native buffer has enough remaining capacity to accommodate <paramref name="additionalBytes"/>,
@@ -242,8 +263,50 @@ public unsafe ref struct DotSwiftWireWriter
     }
 
     /// <summary>
-    /// Detaches ownership of the underlying native buffer for returning across the C ABI
-    /// and resets this writer so subsequent calls to <see cref="Dispose"/> will not free the buffer.
+    /// Allocates an object handle for <paramref name="instance"/> and writes it as a 64-bit integer.
+    /// This writer owns the handle until its payload is handed to Swift.
+    /// </summary>
+    /// <param name="instance">The non-null .NET object to expose to Swift.</param>
+    /// <exception cref="ArgumentNullException">
+    /// Thrown when <paramref name="instance"/> is <see langword="null"/>.
+    /// </exception>
+    public void WriteObjectHandle(object instance)
+    {
+        // Grow all storage first so nothing can throw between allocating the handle and tracking it.
+        var destination = Reserve(8);
+        if (_firstHandle != 0)
+        {
+            _moreHandles ??= [];
+            _moreHandles.EnsureCapacity(_moreHandles.Count + 1);
+        }
+
+        nint handle = DotSwiftObjectHandle.Alloc(instance);
+        if (_firstHandle == 0)
+        {
+            _firstHandle = handle;
+        }
+        else
+        {
+            _moreHandles!.Add(handle);
+        }
+
+        BinaryPrimitives.WriteInt64LittleEndian(destination, handle);
+    }
+
+    /// <summary>
+    /// Gives up ownership of all object handles written so far without detaching the buffer.
+    /// Call this once Swift has received the payload and become responsible for releasing them.
+    /// </summary>
+    public void TransferObjectHandles()
+    {
+        _firstHandle = 0;
+        _moreHandles = null;
+    }
+
+    /// <summary>
+    /// Detaches ownership of the underlying native buffer, and of any object handles written into it,
+    /// for returning across the C ABI and resets this writer so subsequent calls to <see cref="Dispose"/>
+    /// will not free the buffer or release the handles.
     /// The caller becomes responsible for releasing the returned buffer via <see cref="DotSwiftBuffer.Free"/>.
     /// </summary>
     /// <returns>A <see cref="DotSwiftBuffer"/> containing the pointer and written byte length.</returns>
@@ -253,19 +316,37 @@ public unsafe ref struct DotSwiftWireWriter
         _buffer = null;
         _capacity = 0;
         _position = 0;
+        TransferObjectHandles();
         return result;
     }
 
     /// <summary>
-    /// Frees the underlying native memory buffer if ownership has not been transferred via <see cref="DetachBuffer"/>.
+    /// Frees the underlying native memory buffer and releases any object handles
+    /// whose ownership has not been transferred to Swift.
     /// Safe to call multiple times.
     /// </summary>
     public void Dispose()
     {
+        ReleaseObjectHandles();
+
         if (_buffer is null) return;
         NativeMemory.Free(_buffer);
         _buffer = null;
         _capacity = 0;
         _position = 0;
+    }
+
+    private void ReleaseObjectHandles()
+    {
+        nint firstHandle = _firstHandle;
+        var moreHandles = _moreHandles;
+        TransferObjectHandles();
+
+        DotSwiftObjectHandle.Release(firstHandle);
+        if (moreHandles is null) return;
+        foreach (nint handle in moreHandles)
+        {
+            DotSwiftObjectHandle.Release(handle);
+        }
     }
 }

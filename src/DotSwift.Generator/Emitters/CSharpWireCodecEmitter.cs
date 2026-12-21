@@ -286,7 +286,7 @@ internal static class CSharpWireCodecEmitter
                 string objVar = $"__obj_{tempId++}";
                 sb.AppendLine($"{indent}var {objVar} = {expression};");
                 sb.AppendLine($"{indent}if ({objVar} is null) throw new global::System.NullReferenceException(\"Cannot serialize null for non-nullable object '{type.SwiftName}'.\");");
-                sb.AppendLine($"{indent}{writerName}.WriteInt64((long)global::DotSwift.Runtime.DotSwiftObjectHandle.Alloc({objVar}));");
+                sb.AppendLine($"{indent}{writerName}.WriteObjectHandle({objVar});");
                 break;
             }
             case SwiftTypeKind.Optional:

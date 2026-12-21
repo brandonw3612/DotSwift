@@ -107,7 +107,7 @@ internal static class CSharpCallbackEmitter
                 releaseTaskVar!,
                 methodId: null,
                 nonCtParams,
-                ctParamVar ?? "default(global::System.Threading.CancellationToken)",
+                ctParamVar,
                 returnType,
                 exactUnwrappedReturnType: isVoid ? "void" : CSharpTypeFormatter.FormatExactCSharpType(returnType),
                 isValueTask: delegateType.DelegateIsValueTask,
@@ -248,7 +248,7 @@ internal static class CSharpCallbackEmitter
                     "_releaseTask",
                     methodId: method.MethodId,
                     nonCtParams,
-                    ctParamVar ?? "default(global::System.Threading.CancellationToken)",
+                    ctParamVar,
                     method.ReturnType,
                     unwrappedReturn,
                     method.IsValueTask,
@@ -310,34 +310,18 @@ internal static class CSharpCallbackEmitter
     {
         bool hasArgs = nonCtParams.Count > 0;
         bool isVoid = returnType.Kind == SwiftTypeKind.Void;
+        string? writerVar = null;
+        string? deliveredVar = null;
         string argsDataExpr = "null";
         string argsLenExpr = "0";
-        string? argsBufVar = null;
+        string deliveredArg = string.Empty;
 
         if (hasArgs)
         {
-            string writerVar = $"__w_{tempId++}";
-            argsBufVar = $"__argsBuf_{tempId++}";
-            sb.AppendLine($"{indent}var {writerVar} = new global::DotSwift.Wire.DotSwiftWireWriter();");
-            sb.AppendLine($"{indent}global::DotSwift.Wire.DotSwiftBuffer {argsBufVar} = default;");
-            sb.AppendLine($"{indent}try");
-            sb.AppendLine($"{indent}{{");
-            foreach (var (paramType, paramVar) in nonCtParams)
-            {
-                CSharpWireCodecEmitter.EmitWriteValue(sb, paramType, paramVar, writerVar, indent + "    ", codecIdsByFullName, ref tempId);
-            }
-            sb.AppendLine($"{indent}    {argsBufVar} = {writerVar}.DetachBuffer();");
-            sb.AppendLine($"{indent}}}");
-            sb.AppendLine($"{indent}catch");
-            sb.AppendLine($"{indent}{{");
-            sb.AppendLine($"{indent}    {writerVar}.Dispose();");
-            sb.AppendLine($"{indent}    throw;");
-            sb.AppendLine($"{indent}}}");
-
-            argsDataExpr = $"{argsBufVar}.Data";
-            argsLenExpr = $"{argsBufVar}.Length";
-            sb.AppendLine($"{indent}try");
-            sb.AppendLine($"{indent}{{");
+            (writerVar, deliveredVar) = EmitBeginArguments(sb, nonCtParams, indent, codecIdsByFullName, ref tempId);
+            argsDataExpr = $"{writerVar}.WrittenData";
+            argsLenExpr = $"{writerVar}.WrittenLength";
+            deliveredArg = $", &{deliveredVar}";
         }
 
         string callIndent = hasArgs ? indent + "    " : indent;
@@ -345,8 +329,8 @@ internal static class CSharpCallbackEmitter
         if (isVoid)
         {
             string invokeCall = methodId.HasValue
-                ? $"global::DotSwift.Runtime.DotSwiftCallbackRuntime.InvokeInterfaceSyncVoid({handleVar}, {invokeVar}, {methodId.Value}, {argsDataExpr}, {argsLenExpr});"
-                : $"global::DotSwift.Runtime.DotSwiftCallbackRuntime.InvokeSyncVoid({handleVar}, {invokeVar}, {argsDataExpr}, {argsLenExpr});";
+                ? $"global::DotSwift.Runtime.DotSwiftCallbackRuntime.InvokeInterfaceSyncVoid({handleVar}, {invokeVar}, {methodId.Value}, {argsDataExpr}, {argsLenExpr}{deliveredArg});"
+                : $"global::DotSwift.Runtime.DotSwiftCallbackRuntime.InvokeSyncVoid({handleVar}, {invokeVar}, {argsDataExpr}, {argsLenExpr}{deliveredArg});";
             sb.AppendLine($"{callIndent}{invokeCall}");
         }
         else
@@ -365,16 +349,12 @@ internal static class CSharpCallbackEmitter
             sb.AppendLine($"{callIndent}        var {readerVar} = new global::DotSwift.Wire.DotSwiftWireReader({bufParam}.Data, {bufParam}.Length);");
             CSharpWireCodecEmitter.EmitReadValue(sb, returnType, retVar, readerVar, callIndent + "        ", codecIdsByFullName, callbackProxyNamesByFullName, ref tempId);
             sb.AppendLine($"{callIndent}        return {retVar};");
-            sb.AppendLine($"{callIndent}    }});");
+            sb.AppendLine($"{callIndent}    }}{deliveredArg});");
         }
 
         if (hasArgs)
         {
-            sb.AppendLine($"{indent}}}");
-            sb.AppendLine($"{indent}finally");
-            sb.AppendLine($"{indent}{{");
-            sb.AppendLine($"{indent}    global::DotSwift.Wire.DotSwiftBuffer.Free({argsBufVar});");
-            sb.AppendLine($"{indent}}}");
+            EmitEndArguments(sb, writerVar!, deliveredVar!, indent);
         }
     }
 
@@ -386,7 +366,7 @@ internal static class CSharpCallbackEmitter
         string releaseTaskVar,
         int? methodId,
         List<(TypeRef Type, string VarName)> nonCtParams,
-        string ctExpr,
+        string? ctParamVar,
         TypeRef returnType,
         string exactUnwrappedReturnType,
         bool isValueTask,
@@ -397,34 +377,27 @@ internal static class CSharpCallbackEmitter
     {
         bool hasArgs = nonCtParams.Count > 0;
         bool isVoid = returnType.Kind == SwiftTypeKind.Void;
+        string ctExpr = ctParamVar ?? "default(global::System.Threading.CancellationToken)";
+        if (hasArgs && ctParamVar is not null)
+        {
+            // Skip serialization entirely when the call is already cancelled.
+            string taskType = isValueTask ? "global::System.Threading.Tasks.ValueTask" : "global::System.Threading.Tasks.Task";
+            string typeArg = isVoid ? string.Empty : $"<{exactUnwrappedReturnType}>";
+            sb.AppendLine($"{indent}if ({ctParamVar}.IsCancellationRequested) return {taskType}.FromCanceled{typeArg}({ctParamVar});");
+        }
+
+        string? writerVar = null;
+        string? deliveredVar = null;
         string argsDataExpr = "null";
         string argsLenExpr = "0";
-        string? argsBufVar = null;
+        string deliveredArg = string.Empty;
 
         if (hasArgs)
         {
-            string writerVar = $"__w_{tempId++}";
-            argsBufVar = $"__argsBuf_{tempId++}";
-            sb.AppendLine($"{indent}var {writerVar} = new global::DotSwift.Wire.DotSwiftWireWriter();");
-            sb.AppendLine($"{indent}global::DotSwift.Wire.DotSwiftBuffer {argsBufVar} = default;");
-            sb.AppendLine($"{indent}try");
-            sb.AppendLine($"{indent}{{");
-            foreach (var (paramType, paramVar) in nonCtParams)
-            {
-                CSharpWireCodecEmitter.EmitWriteValue(sb, paramType, paramVar, writerVar, indent + "    ", codecIdsByFullName, ref tempId);
-            }
-            sb.AppendLine($"{indent}    {argsBufVar} = {writerVar}.DetachBuffer();");
-            sb.AppendLine($"{indent}}}");
-            sb.AppendLine($"{indent}catch");
-            sb.AppendLine($"{indent}{{");
-            sb.AppendLine($"{indent}    {writerVar}.Dispose();");
-            sb.AppendLine($"{indent}    throw;");
-            sb.AppendLine($"{indent}}}");
-
-            argsDataExpr = $"{argsBufVar}.Data";
-            argsLenExpr = $"{argsBufVar}.Length";
-            sb.AppendLine($"{indent}try");
-            sb.AppendLine($"{indent}{{");
+            (writerVar, deliveredVar) = EmitBeginArguments(sb, nonCtParams, indent, codecIdsByFullName, ref tempId);
+            argsDataExpr = $"{writerVar}.WrittenData";
+            argsLenExpr = $"{writerVar}.WrittenLength";
+            deliveredArg = $", &{deliveredVar}";
         }
 
         string callIndent = hasArgs ? indent + "    " : indent;
@@ -433,8 +406,8 @@ internal static class CSharpCallbackEmitter
         if (isVoid)
         {
             string callExpr = methodId.HasValue
-                ? $"global::DotSwift.Runtime.DotSwiftCallbackRuntime.InvokeInterfaceAsyncVoid({handleVar}, {invokeVar}, {cancelVar}, {releaseTaskVar}, {methodId.Value}, {argsDataExpr}, {argsLenExpr}, {ctExpr})"
-                : $"global::DotSwift.Runtime.DotSwiftCallbackRuntime.InvokeAsyncVoid({handleVar}, {invokeVar}, {cancelVar}, {releaseTaskVar}, {argsDataExpr}, {argsLenExpr}, {ctExpr})";
+                ? $"global::DotSwift.Runtime.DotSwiftCallbackRuntime.InvokeInterfaceAsyncVoid({handleVar}, {invokeVar}, {cancelVar}, {releaseTaskVar}, {methodId.Value}, {argsDataExpr}, {argsLenExpr}, {ctExpr}{deliveredArg})"
+                : $"global::DotSwift.Runtime.DotSwiftCallbackRuntime.InvokeAsyncVoid({handleVar}, {invokeVar}, {cancelVar}, {releaseTaskVar}, {argsDataExpr}, {argsLenExpr}, {ctExpr}{deliveredArg})";
 
             sb.AppendLine($"{callIndent}var {taskVar} = {callExpr};");
             sb.AppendLine(isValueTask
@@ -457,7 +430,7 @@ internal static class CSharpCallbackEmitter
             sb.AppendLine($"{callIndent}        var {readerVar} = new global::DotSwift.Wire.DotSwiftWireReader({bufParam}.Data, {bufParam}.Length);");
             CSharpWireCodecEmitter.EmitReadValue(sb, returnType, retVar, readerVar, callIndent + "        ", codecIdsByFullName, callbackProxyNamesByFullName, ref tempId);
             sb.AppendLine($"{callIndent}        return {retVar};");
-            sb.AppendLine($"{callIndent}    }});");
+            sb.AppendLine($"{callIndent}    }}{deliveredArg});");
             sb.AppendLine(isValueTask
                 ? $"{callIndent}return new global::System.Threading.Tasks.ValueTask<{exactUnwrappedReturnType}>({taskVar});"
                 : $"{callIndent}return {taskVar};");
@@ -465,12 +438,52 @@ internal static class CSharpCallbackEmitter
 
         if (hasArgs)
         {
-            sb.AppendLine($"{indent}}}");
-            sb.AppendLine($"{indent}finally");
-            sb.AppendLine($"{indent}{{");
-            sb.AppendLine($"{indent}    global::DotSwift.Wire.DotSwiftBuffer.Free({argsBufVar});");
-            sb.AppendLine($"{indent}}}");
+            EmitEndArguments(sb, writerVar!, deliveredVar!, indent);
         }
+    }
+
+    /// <summary>
+    /// Emits the wire writer and the opening of a <c>try</c> block that serializes callback arguments.
+    /// Must be paired with <see cref="EmitEndArguments"/> after the Swift invocation has been emitted.
+    /// </summary>
+    /// <param name="sb">The destination C# source builder.</param>
+    /// <param name="nonCtParams">The callback parameters to serialize, excluding cancellation tokens.</param>
+    /// <param name="indent">Leading whitespace indentation for emitted lines.</param>
+    /// <param name="codecIdsByFullName">Map from DTO/union full names to codec identifiers.</param>
+    /// <param name="tempId">Counter for unique temporary variable names.</param>
+    /// <returns>The generated writer variable and the flag recording whether Swift received the arguments.</returns>
+    private static (string WriterVar, string DeliveredVar) EmitBeginArguments(
+        StringBuilder sb,
+        List<(TypeRef Type, string VarName)> nonCtParams,
+        string indent,
+        Dictionary<string, string> codecIdsByFullName,
+        ref int tempId)
+    {
+        string writerVar = $"__w_{tempId++}";
+        string deliveredVar = $"__delivered_{tempId++}";
+        sb.AppendLine($"{indent}var {writerVar} = new global::DotSwift.Wire.DotSwiftWireWriter();");
+        sb.AppendLine($"{indent}bool {deliveredVar} = false;");
+        sb.AppendLine($"{indent}try");
+        sb.AppendLine($"{indent}{{");
+        foreach (var (paramType, paramVar) in nonCtParams)
+        {
+            CSharpWireCodecEmitter.EmitWriteValue(sb, paramType, paramVar, writerVar, indent + "    ", codecIdsByFullName, ref tempId);
+        }
+        return (writerVar, deliveredVar);
+    }
+
+    /// <summary>
+    /// Emits the <c>finally</c> block closing <see cref="EmitBeginArguments"/>. The argument buffer is always freed;
+    /// object handles are released too unless Swift received the arguments and became their owner.
+    /// </summary>
+    private static void EmitEndArguments(StringBuilder sb, string writerVar, string deliveredVar, string indent)
+    {
+        sb.AppendLine($"{indent}}}");
+        sb.AppendLine($"{indent}finally");
+        sb.AppendLine($"{indent}{{");
+        sb.AppendLine($"{indent}    if ({deliveredVar}) {writerVar}.TransferObjectHandles();");
+        sb.AppendLine($"{indent}    {writerVar}.Dispose();");
+        sb.AppendLine($"{indent}}}");
     }
 
     private static string? ExtractGenericTaskArgument(string exactTaskType)

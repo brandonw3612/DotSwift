@@ -417,6 +417,10 @@ public static unsafe class DotSwiftCallbackRuntime
     /// <param name="argsData">Pointer to the serialized wire argument bytes, or <see langword="null"/> if no arguments.</param>
     /// <param name="argsLen">Length of <paramref name="argsData"/> in bytes.</param>
     /// <param name="decodeResult">Decoder invoked inside Swift's borrow scope to deserialize the wire return payload.</param>
+    /// <param name="argsDelivered">
+    /// Optional flag set to <see langword="true"/> immediately before Swift is entered. While it stays <see langword="false"/>,
+    /// Swift never saw the arguments and the caller still owns any object handles serialized into them.
+    /// </param>
     /// <returns>The decoded return value produced by the Swift closure.</returns>
     /// <exception cref="ObjectDisposedException">Thrown when <paramref name="handle"/> has already been released.</exception>
     /// <exception cref="DotSwiftException">Thrown when the Swift closure throws an error.</exception>
@@ -426,7 +430,8 @@ public static unsafe class DotSwiftCallbackRuntime
         nint invokePtr,
         byte* argsData,
         int argsLen,
-        Func<DotSwiftBuffer, T> decodeResult)
+        Func<DotSwiftBuffer, T> decodeResult,
+        bool* argsDelivered = null)
     {
         nint ctx = handle.Context;
         if (ctx == 0) throw new ObjectDisposedException("SwiftCallback");
@@ -439,6 +444,7 @@ public static unsafe class DotSwiftCallbackRuntime
 
         try
         {
+            if (argsDelivered is not null) *argsDelivered = true;
             ((delegate* unmanaged[Cdecl]<nint, byte*, int, nint, nint, byte*, DotSwiftBuffer*, void>)invokePtr)(
                 ctx, argsData, argsLen, GCHandle.ToIntPtr(receiverHandle), (nint)resultPtr, &status, &error);
             GC.KeepAlive(handle);
@@ -470,6 +476,10 @@ public static unsafe class DotSwiftCallbackRuntime
     /// <param name="invokePtr">The Swift <c>@convention(c)</c> synchronous invocation trampoline pointer.</param>
     /// <param name="argsData">Pointer to the serialized wire argument bytes, or <see langword="null"/> if no arguments.</param>
     /// <param name="argsLen">Length of <paramref name="argsData"/> in bytes.</param>
+    /// <param name="argsDelivered">
+    /// Optional flag set to <see langword="true"/> immediately before Swift is entered. While it stays <see langword="false"/>,
+    /// Swift never saw the arguments and the caller still owns any object handles serialized into them.
+    /// </param>
     /// <exception cref="ObjectDisposedException">Thrown when <paramref name="handle"/> has already been released.</exception>
     /// <exception cref="DotSwiftException">Thrown when the Swift closure throws an error.</exception>
     /// <exception cref="OperationCanceledException">Thrown when the Swift closure throws <c>CancellationError</c>.</exception>
@@ -477,7 +487,8 @@ public static unsafe class DotSwiftCallbackRuntime
         DotSwiftCallbackHandle handle,
         nint invokePtr,
         byte* argsData,
-        int argsLen)
+        int argsLen,
+        bool* argsDelivered = null)
     {
         nint ctx = handle.Context;
         if (ctx == 0) throw new ObjectDisposedException("SwiftCallback");
@@ -485,6 +496,7 @@ public static unsafe class DotSwiftCallbackRuntime
         DotSwiftBuffer error = default;
         byte status = 0;
 
+        if (argsDelivered is not null) *argsDelivered = true;
         ((delegate* unmanaged[Cdecl]<nint, byte*, int, nint, nint, byte*, DotSwiftBuffer*, void>)invokePtr)(
             ctx, argsData, argsLen, 0, 0, &status, &error);
         GC.KeepAlive(handle);
@@ -508,6 +520,10 @@ public static unsafe class DotSwiftCallbackRuntime
     /// <param name="argsData">Pointer to the serialized wire argument bytes, or <see langword="null"/> if no arguments.</param>
     /// <param name="argsLen">Length of <paramref name="argsData"/> in bytes.</param>
     /// <param name="decodeResult">Decoder invoked inside Swift's borrow scope to deserialize the wire return payload.</param>
+    /// <param name="argsDelivered">
+    /// Optional flag set to <see langword="true"/> immediately before Swift is entered. While it stays <see langword="false"/>,
+    /// Swift never saw the arguments and the caller still owns any object handles serialized into them.
+    /// </param>
     /// <returns>The decoded return value produced by the Swift protocol implementation.</returns>
     /// <exception cref="ObjectDisposedException">Thrown when <paramref name="handle"/> has already been released.</exception>
     /// <exception cref="DotSwiftException">Thrown when the Swift implementation throws an error.</exception>
@@ -518,7 +534,8 @@ public static unsafe class DotSwiftCallbackRuntime
         int methodId,
         byte* argsData,
         int argsLen,
-        Func<DotSwiftBuffer, T> decodeResult)
+        Func<DotSwiftBuffer, T> decodeResult,
+        bool* argsDelivered = null)
     {
         nint ctx = handle.Context;
         if (ctx == 0) throw new ObjectDisposedException("SwiftCallbackInterface");
@@ -531,6 +548,7 @@ public static unsafe class DotSwiftCallbackRuntime
 
         try
         {
+            if (argsDelivered is not null) *argsDelivered = true;
             ((delegate* unmanaged[Cdecl]<nint, int, byte*, int, nint, nint, byte*, DotSwiftBuffer*, void>)invokeSyncPtr)(
                 ctx, methodId, argsData, argsLen, GCHandle.ToIntPtr(receiverHandle), (nint)resultPtr, &status, &error);
             GC.KeepAlive(handle);
@@ -562,6 +580,10 @@ public static unsafe class DotSwiftCallbackRuntime
     /// <param name="methodId">The generated dispatch identifier of the protocol member to invoke.</param>
     /// <param name="argsData">Pointer to the serialized wire argument bytes, or <see langword="null"/> if no arguments.</param>
     /// <param name="argsLen">Length of <paramref name="argsData"/> in bytes.</param>
+    /// <param name="argsDelivered">
+    /// Optional flag set to <see langword="true"/> immediately before Swift is entered. While it stays <see langword="false"/>,
+    /// Swift never saw the arguments and the caller still owns any object handles serialized into them.
+    /// </param>
     /// <exception cref="ObjectDisposedException">Thrown when <paramref name="handle"/> has already been released.</exception>
     /// <exception cref="DotSwiftException">Thrown when the Swift implementation throws an error.</exception>
     /// <exception cref="OperationCanceledException">Thrown when the Swift implementation throws <c>CancellationError</c>.</exception>
@@ -570,7 +592,8 @@ public static unsafe class DotSwiftCallbackRuntime
         nint invokeSyncPtr,
         int methodId,
         byte* argsData,
-        int argsLen)
+        int argsLen,
+        bool* argsDelivered = null)
     {
         nint ctx = handle.Context;
         if (ctx == 0) throw new ObjectDisposedException("SwiftCallbackInterface");
@@ -578,6 +601,7 @@ public static unsafe class DotSwiftCallbackRuntime
         DotSwiftBuffer error = default;
         byte status = 0;
 
+        if (argsDelivered is not null) *argsDelivered = true;
         ((delegate* unmanaged[Cdecl]<nint, int, byte*, int, nint, nint, byte*, DotSwiftBuffer*, void>)invokeSyncPtr)(
             ctx, methodId, argsData, argsLen, 0, 0, &status, &error);
         GC.KeepAlive(handle);
@@ -602,6 +626,10 @@ public static unsafe class DotSwiftCallbackRuntime
     /// <param name="argsLen">Length of <paramref name="argsData"/> in bytes.</param>
     /// <param name="cancellationToken">Token observed to cancel the underlying Swift <c>Task</c>.</param>
     /// <param name="decodeResult">Optional decoder for the returned wire payload, or <see langword="null"/> for void async callbacks.</param>
+    /// <param name="argsDelivered">
+    /// Optional flag set to <see langword="true"/> immediately before Swift is entered. While it stays <see langword="false"/>,
+    /// Swift never saw the arguments and the caller still owns any object handles serialized into them.
+    /// </param>
     /// <returns>A <see cref="Task{TResult}"/> completing with the Swift closure's result, cancellation, or error.</returns>
     public static Task<T> InvokeAsync<T>(
         DotSwiftCallbackHandle handle,
@@ -611,7 +639,8 @@ public static unsafe class DotSwiftCallbackRuntime
         byte* argsData,
         int argsLen,
         CancellationToken cancellationToken,
-        Func<DotSwiftBuffer, T>? decodeResult)
+        Func<DotSwiftBuffer, T>? decodeResult,
+        bool* argsDelivered = null)
     {
         if (cancellationToken.IsCancellationRequested)
         {
@@ -628,6 +657,7 @@ public static unsafe class DotSwiftCallbackRuntime
         nint completionCtx = GCHandle.ToIntPtr(GCHandle.Alloc(state));
         delegate* unmanaged[Cdecl]<nint, byte, DotSwiftBuffer, void> completePtr = &OnAsyncComplete;
 
+        if (argsDelivered is not null) *argsDelivered = true;
         nint taskHandle = ((delegate* unmanaged[Cdecl]<nint, byte*, int, nint, nint, nint>)invokePtr)(
             ctx, argsData, argsLen, completionCtx, (nint)completePtr);
         GC.KeepAlive(handle);
@@ -646,6 +676,10 @@ public static unsafe class DotSwiftCallbackRuntime
     /// <param name="argsData">Pointer to the serialized wire argument bytes, or <see langword="null"/> if no arguments.</param>
     /// <param name="argsLen">Length of <paramref name="argsData"/> in bytes.</param>
     /// <param name="cancellationToken">Token observed to cancel the underlying Swift <c>Task</c>.</param>
+    /// <param name="argsDelivered">
+    /// Optional flag set to <see langword="true"/> immediately before Swift is entered. While it stays <see langword="false"/>,
+    /// Swift never saw the arguments and the caller still owns any object handles serialized into them.
+    /// </param>
     /// <returns>A <see cref="Task"/> completing when the Swift closure finishes, cancels, or throws.</returns>
     public static Task InvokeAsyncVoid(
         DotSwiftCallbackHandle handle,
@@ -654,8 +688,9 @@ public static unsafe class DotSwiftCallbackRuntime
         nint releaseTaskPtr,
         byte* argsData,
         int argsLen,
-        CancellationToken cancellationToken)
-        => InvokeAsync<byte>(handle, invokePtr, cancelTaskPtr, releaseTaskPtr, argsData, argsLen, cancellationToken, decodeResult: null);
+        CancellationToken cancellationToken,
+        bool* argsDelivered = null)
+        => InvokeAsync<byte>(handle, invokePtr, cancelTaskPtr, releaseTaskPtr, argsData, argsLen, cancellationToken, decodeResult: null, argsDelivered);
 
     /// <summary>
     /// Invokes an asynchronous method on a Swift reverse-interface implementation returning <see cref="Task{TResult}"/>.
@@ -670,6 +705,10 @@ public static unsafe class DotSwiftCallbackRuntime
     /// <param name="argsLen">Length of <paramref name="argsData"/> in bytes.</param>
     /// <param name="cancellationToken">Token observed to cancel the underlying Swift <c>Task</c>.</param>
     /// <param name="decodeResult">Optional decoder for the returned wire payload, or <see langword="null"/> for void async methods.</param>
+    /// <param name="argsDelivered">
+    /// Optional flag set to <see langword="true"/> immediately before Swift is entered. While it stays <see langword="false"/>,
+    /// Swift never saw the arguments and the caller still owns any object handles serialized into them.
+    /// </param>
     /// <returns>A <see cref="Task{TResult}"/> completing with the Swift method's result, cancellation, or error.</returns>
     public static Task<T> InvokeInterfaceAsync<T>(
         DotSwiftCallbackHandle handle,
@@ -680,7 +719,8 @@ public static unsafe class DotSwiftCallbackRuntime
         byte* argsData,
         int argsLen,
         CancellationToken cancellationToken,
-        Func<DotSwiftBuffer, T>? decodeResult)
+        Func<DotSwiftBuffer, T>? decodeResult,
+        bool* argsDelivered = null)
     {
         if (cancellationToken.IsCancellationRequested)
         {
@@ -697,6 +737,7 @@ public static unsafe class DotSwiftCallbackRuntime
         nint completionCtx = GCHandle.ToIntPtr(GCHandle.Alloc(state));
         delegate* unmanaged[Cdecl]<nint, byte, DotSwiftBuffer, void> completePtr = &OnAsyncComplete;
 
+        if (argsDelivered is not null) *argsDelivered = true;
         nint taskHandle = ((delegate* unmanaged[Cdecl]<nint, int, byte*, int, nint, nint, nint>)invokeAsyncPtr)(
             ctx, methodId, argsData, argsLen, completionCtx, (nint)completePtr);
         GC.KeepAlive(handle);
@@ -716,6 +757,10 @@ public static unsafe class DotSwiftCallbackRuntime
     /// <param name="argsData">Pointer to the serialized wire argument bytes, or <see langword="null"/> if no arguments.</param>
     /// <param name="argsLen">Length of <paramref name="argsData"/> in bytes.</param>
     /// <param name="cancellationToken">Token observed to cancel the underlying Swift <c>Task</c>.</param>
+    /// <param name="argsDelivered">
+    /// Optional flag set to <see langword="true"/> immediately before Swift is entered. While it stays <see langword="false"/>,
+    /// Swift never saw the arguments and the caller still owns any object handles serialized into them.
+    /// </param>
     /// <returns>A <see cref="Task"/> completing when the Swift method finishes, cancels, or throws.</returns>
     public static Task InvokeInterfaceAsyncVoid(
         DotSwiftCallbackHandle handle,
@@ -725,8 +770,9 @@ public static unsafe class DotSwiftCallbackRuntime
         int methodId,
         byte* argsData,
         int argsLen,
-        CancellationToken cancellationToken)
-        => InvokeInterfaceAsync<byte>(handle, invokeAsyncPtr, cancelTaskPtr, releaseTaskPtr, methodId, argsData, argsLen, cancellationToken, decodeResult: null);
+        CancellationToken cancellationToken,
+        bool* argsDelivered = null)
+        => InvokeInterfaceAsync<byte>(handle, invokeAsyncPtr, cancelTaskPtr, releaseTaskPtr, methodId, argsData, argsLen, cancellationToken, decodeResult: null, argsDelivered);
 
     /// <summary>
     /// Reads a <see cref="DotSwiftSyncCallback"/> encoded as 3 little-endian 64-bit pointer integers from <paramref name="reader"/>.
